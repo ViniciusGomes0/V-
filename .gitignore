@@ -1,0 +1,4 @@
+# Gerados pelo build-app.js. O VPlus.exe é publicado no GitHub Releases.
+dist/
+build/
+node_modules/

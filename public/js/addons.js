@@ -1,0 +1,123 @@
+// Transporte e roteamento de addons — equivalente a stremio-core/src/addon_transport
+// e às regras de "qual addon responde a qual pedido" (types + idPrefixes).
+
+export const CINEMETA_URL = 'https://v3-cinemeta.strem.io/manifest.json';
+export const DEMO_ADDON_URL = `${location.origin}/addon/manifest.json`;
+export const DEFAULT_ADDON_URLS = [CINEMETA_URL, DEMO_ADDON_URL];
+
+const MANIFEST_PATH = '/manifest.json';
+const REQUEST_TIMEOUT_MS = 15000;
+const cache = new Map();
+
+/** Aceita https://…/manifest.json e links stremio://…/manifest.json. */
+export function normalizeTransportUrl(input) {
+    let url = String(input || '').trim();
+    if (url.startsWith('stremio://')) url = 'https://' + url.slice('stremio://'.length);
+    const parsed = new URL(url); // lança erro se for inválida
+    if (!/^https?:$/.test(parsed.protocol)) throw new Error('A URL precisa ser http(s).');
+    if (!parsed.pathname.endsWith(MANIFEST_PATH)) throw new Error('A URL do addon precisa terminar em /manifest.json.');
+    return parsed.toString();
+}
+
+async function fetchJSON(url) {
+    if (cache.has(url)) return cache.get(url);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    const promise = fetch(url, { signal: controller.signal })
+        .then((resp) => {
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            return resp.json();
+        })
+        .finally(() => clearTimeout(timer));
+    cache.set(url, promise);
+    promise.catch(() => cache.delete(url)); // erros não ficam em cache
+    return promise;
+}
+
+export async function fetchManifest(transportUrl) {
+    const manifest = await fetchJSON(transportUrl);
+    if (!manifest || typeof manifest.id !== 'string' || typeof manifest.name !== 'string') {
+        throw new Error('Manifest inválido: faltam id/name.');
+    }
+    manifest.resources = Array.isArray(manifest.resources) ? manifest.resources : [];
+    manifest.catalogs = Array.isArray(manifest.catalogs) ? manifest.catalogs : [];
+    manifest.types = Array.isArray(manifest.types) ? manifest.types : [];
+    return manifest;
+}
+
+/** extra → "search=matrix&skip=100" (mesma codificação do core). */
+function encodeExtra(extra) {
+    return Object.entries(extra)
+        .filter(([, v]) => v !== undefined && v !== null && v !== '')
+        .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+        .join('&');
+}
+
+/** https://addon/manifest.json → https://addon/{resource}/{type}/{id}[/{extra}].json */
+export function resourceUrl(transportUrl, resource, type, id, extra = {}) {
+    const enc = encodeURIComponent;
+    const extraStr = encodeExtra(extra);
+    const path = `/${enc(resource)}/${enc(type)}/${enc(id)}${extraStr ? '/' + extraStr : ''}.json`;
+    const u = new URL(transportUrl);
+    u.pathname = u.pathname.slice(0, -MANIFEST_PATH.length) + path;
+    return u.toString(); // "&" e "=" do extra ficam literais; valores continuam codificados
+}
+
+export function fetchResource(addon, resource, type, id, extra) {
+    return fetchJSON(resourceUrl(addon.transportUrl, resource, type, id, extra));
+}
+
+const resourceName = (r) => (typeof r === 'string' ? r : r && r.name);
+
+/** O addon responde a este pedido? (regras do core: resource, types e idPrefixes) */
+export function supports(manifest, resource, type, id) {
+    if (resource === 'catalog') {
+        return manifest.catalogs.some((c) => c.type === type && c.id === id);
+    }
+    const entry = manifest.resources.find((r) => resourceName(r) === resource);
+    if (!entry) return false;
+    const types = (typeof entry === 'object' && entry.types) || manifest.types;
+    if (!types.includes(type)) return false;
+    const prefixes = (typeof entry === 'object' && entry.idPrefixes) || manifest.idPrefixes;
+    if (Array.isArray(prefixes) && prefixes.length && !prefixes.some((p) => id.startsWith(p))) return false;
+    return true;
+}
+
+export function hasResource(manifest, resource) {
+    return resource === 'catalog'
+        ? manifest.catalogs.length > 0
+        : manifest.resources.some((r) => resourceName(r) === resource);
+}
+
+const extras = (catalog) => (Array.isArray(catalog.extra) ? catalog.extra : []);
+
+/** Catálogos que aparecem no Board: os que não exigem nenhum extra obrigatório. */
+export function boardCatalogs(addons) {
+    return addons.flatMap((addon) =>
+        addon.manifest.catalogs
+            .filter((c) => !extras(c).some((e) => e.isRequired) && !(c.extraRequired || []).length)
+            .map((catalog) => ({ addon, catalog }))
+    );
+}
+
+/** Catálogos pesquisáveis: declaram o extra "search". */
+export function searchCatalogs(addons) {
+    return addons.flatMap((addon) =>
+        addon.manifest.catalogs
+            .filter((c) => extras(c).some((e) => e.name === 'search') || (c.extraSupported || []).includes('search'))
+            .filter((c) => !extras(c).some((e) => e.isRequired && e.name !== 'search'))
+            .map((catalog) => ({ addon, catalog }))
+    );
+}
+
+/** Tipo de fonte de um stream (StreamSource do core, que é "untagged"). */
+export function streamKind(stream) {
+    if (stream.ytId) return 'youtube';
+    if (stream.infoHash) return 'torrent';
+    if (stream.url) return stream.url.startsWith('magnet:') ? 'magnet' : 'url';
+    if (stream.playerFrameUrl) return 'frame';
+    if (stream.externalUrl || stream.androidTvUrl) return 'external';
+    if (stream.rarUrls || stream.zipUrls || stream['7zipUrls'] || stream.tgzUrls || stream.tarUrls) return 'archive';
+    if (stream.nzbUrl || stream.nzbUrls) return 'nzb';
+    return 'unknown';
+}

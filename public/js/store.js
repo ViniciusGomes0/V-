@@ -1,0 +1,296 @@
+// Runtime no estilo do stremio-core: Msg → update(state) → { state, effects }.
+// Effects são funções assíncronas que, ao terminar, despacham novas Msgs
+// (o equivalente a Msg::Internal no core). A UI só lê o estado.
+
+import {
+    DEFAULT_ADDON_URLS, fetchManifest, fetchResource, normalizeTransportUrl,
+    supports, boardCatalogs, searchCatalogs
+} from './addons.js';
+
+const STORAGE = {
+    addons: 'vplus.addons',
+    library: 'vplus.library',
+    settings: 'vplus.settings'
+};
+export const WATCHED_THRESHOLD = 0.7; // mesmo coeficiente do core
+
+const load = (key, fallback) => {
+    try {
+        const v = JSON.parse(localStorage.getItem(key));
+        return v ?? fallback;
+    } catch {
+        return fallback;
+    }
+};
+const save = (key, value) => localStorage.setItem(key, JSON.stringify(value));
+
+const initialState = () => ({
+    ctx: {
+        addons: load(STORAGE.addons, []), // [{ transportUrl, manifest }]
+        library: load(STORAGE.library, {}), // { [metaId]: LibraryItem }
+        settings: { serverUrl: 'http://127.0.0.1:11470', ...load(STORAGE.settings, {}) },
+        ready: false
+    },
+    server: { status: 'unknown' }, // unknown | checking | online | offline
+    board: { rows: [] },
+    search: { query: '', rows: [] },
+    detail: null,
+    addonsPage: { installing: false, error: null }
+});
+
+let reqCounter = 0;
+const nextReq = () => ++reqCounter;
+
+function catalogRows(pairs, extra) {
+    return pairs.map(({ addon, catalog }) => ({
+        key: `${addon.transportUrl}|${catalog.type}|${catalog.id}`,
+        addon,
+        catalog,
+        extra,
+        title: catalog.name || catalog.id,
+        status: 'loading',
+        metas: []
+    }));
+}
+
+function fetchRowsEffect(scope, rows, reqId) {
+    return (dispatch) => {
+        rows.forEach((row) => {
+            fetchResource(row.addon, 'catalog', row.catalog.type, row.catalog.id, row.extra)
+                .then((resp) => dispatch({ type: 'CatalogLoaded', scope, reqId, key: row.key, metas: Array.isArray(resp.metas) ? resp.metas : [] }))
+                .catch((error) => dispatch({ type: 'CatalogLoaded', scope, reqId, key: row.key, error: error.message }));
+        });
+    };
+}
+
+function streamsEffect(addons, type, videoId, reqId) {
+    return (dispatch) => {
+        addons.forEach((addon) => {
+            fetchResource(addon, 'stream', type, videoId)
+                .then((resp) => dispatch({ type: 'StreamsLoaded', reqId, transportUrl: addon.transportUrl, streams: Array.isArray(resp.streams) ? resp.streams : [] }))
+                .catch((error) => dispatch({ type: 'StreamsLoaded', reqId, transportUrl: addon.transportUrl, error: error.message }));
+        });
+    };
+}
+
+function loadStreams(state, videoId) {
+    const { type } = state.detail;
+    const reqId = nextReq();
+    const sources = state.ctx.addons.filter((a) => supports(a.manifest, 'stream', type, videoId));
+    const detail = {
+        ...state.detail,
+        videoId,
+        streamsReq: reqId,
+        streams: sources.map((addon) => ({ transportUrl: addon.transportUrl, addonName: addon.manifest.name, status: 'loading', streams: [] }))
+    };
+    return { state: { ...state, detail }, effects: [streamsEffect(sources, type, videoId, reqId)] };
+}
+
+function updateLibrary(state, id, patch) {
+    const prev = state.ctx.library[id] || {};
+    const item = { ...prev, ...patch, id, mtime: Date.now() };
+    const library = { ...state.ctx.library, [id]: item };
+    save(STORAGE.library, library);
+    return { ...state, ctx: { ...state.ctx, library } };
+}
+
+export function update(state, msg) {
+    switch (msg.type) {
+        case 'Init': {
+            const saved = state.ctx.addons;
+            const urls = saved.length ? saved.map((a) => a.transportUrl) : DEFAULT_ADDON_URLS;
+            // Atualiza os manifests salvos (como o core faz ao sincronizar a coleção de addons).
+            const effect = async (dispatch) => {
+                const results = await Promise.all(urls.map(async (transportUrl) => {
+                    try {
+                        return { transportUrl, manifest: await fetchManifest(transportUrl) };
+                    } catch {
+                        return saved.find((a) => a.transportUrl === transportUrl) || null;
+                    }
+                }));
+                dispatch({ type: 'AddonsLoaded', addons: results.filter(Boolean) });
+            };
+            return { state, effects: [effect, (d) => d({ type: 'CheckServer' })] };
+        }
+        case 'AddonsLoaded': {
+            save(STORAGE.addons, msg.addons);
+            return { state: { ...state, ctx: { ...state.ctx, addons: msg.addons, ready: true } }, effects: [(d) => d({ type: 'Reload' })] };
+        }
+        case 'Reload':
+            // reemitido para a tela atual se recarregar (ex.: addons mudaram)
+            return { state, effects: [], event: 'reload' };
+
+        case 'InstallAddon': {
+            let transportUrl;
+            try {
+                transportUrl = normalizeTransportUrl(msg.url);
+            } catch (e) {
+                return { state: { ...state, addonsPage: { installing: false, error: e.message } }, effects: [] };
+            }
+            if (state.ctx.addons.some((a) => a.transportUrl === transportUrl)) {
+                return { state: { ...state, addonsPage: { installing: false, error: 'Este addon já está instalado.' } }, effects: [] };
+            }
+            const effect = (dispatch) => fetchManifest(transportUrl)
+                .then((manifest) => dispatch({ type: 'AddonInstalled', addon: { transportUrl, manifest } }))
+                .catch((e) => dispatch({ type: 'AddonInstallFailed', error: `Não foi possível carregar o manifest: ${e.message}` }));
+            return { state: { ...state, addonsPage: { installing: true, error: null } }, effects: [effect] };
+        }
+        case 'AddonInstalled': {
+            const addons = [...state.ctx.addons, msg.addon];
+            save(STORAGE.addons, addons);
+            return {
+                state: { ...state, ctx: { ...state.ctx, addons }, addonsPage: { installing: false, error: null } },
+                effects: [], toast: `Addon "${msg.addon.manifest.name}" instalado.`
+            };
+        }
+        case 'AddonInstallFailed':
+            return { state: { ...state, addonsPage: { installing: false, error: msg.error } }, effects: [] };
+        case 'UninstallAddon': {
+            const addons = state.ctx.addons.filter((a) => a.transportUrl !== msg.transportUrl);
+            save(STORAGE.addons, addons);
+            return { state: { ...state, ctx: { ...state.ctx, addons } }, effects: [] };
+        }
+        case 'ResetAddons':
+            return { state: { ...state, ctx: { ...state.ctx, addons: [] } }, effects: [(d) => d({ type: 'Init' })] };
+
+        case 'LoadBoard': {
+            const reqId = nextReq();
+            const rows = catalogRows(boardCatalogs(state.ctx.addons), {});
+            return { state: { ...state, board: { rows, reqId } }, effects: [fetchRowsEffect('board', rows, reqId)] };
+        }
+        case 'LoadSearch': {
+            const query = msg.query.trim();
+            if (!query) return { state: { ...state, search: { query: '', rows: [] } }, effects: [] };
+            const reqId = nextReq();
+            const rows = catalogRows(searchCatalogs(state.ctx.addons), { search: query });
+            return { state: { ...state, search: { query, rows, reqId } }, effects: [fetchRowsEffect('search', rows, reqId)] };
+        }
+        case 'CatalogLoaded': {
+            const section = state[msg.scope];
+            if (section.reqId !== msg.reqId) return { state, effects: [] }; // resposta atrasada
+            const rows = section.rows.map((row) => row.key !== msg.key ? row
+                : msg.error ? { ...row, status: 'error', error: msg.error }
+                    : { ...row, status: 'ready', metas: msg.metas });
+            return { state: { ...state, [msg.scope]: { ...section, rows } }, effects: [] };
+        }
+
+        case 'LoadDetail': {
+            const { itemType: type, id } = msg;
+            const reqId = nextReq();
+            const sources = state.ctx.addons.filter((a) => supports(a.manifest, 'meta', type, id));
+            const effect = async (dispatch) => {
+                for (const addon of sources) { // primeiro addon que responder vence (ordem de instalação)
+                    try {
+                        const resp = await fetchResource(addon, 'meta', type, id);
+                        if (resp && resp.meta) return dispatch({ type: 'MetaLoaded', reqId, meta: resp.meta, addonName: addon.manifest.name });
+                    } catch { /* tenta o próximo */ }
+                }
+                dispatch({ type: 'MetaLoaded', reqId, meta: null });
+            };
+            const detail = { type, id, reqId, metaStatus: 'loading', meta: null, videoId: null, streams: [], season: null };
+            const next = { ...state, detail };
+            if (msg.videoId) {
+                const r = loadStreams(next, msg.videoId);
+                return { state: r.state, effects: [effect, ...r.effects] };
+            }
+            return { state: next, effects: [effect] };
+        }
+        case 'MetaLoaded': {
+            if (!state.detail || state.detail.reqId !== msg.reqId) return { state, effects: [] };
+            const meta = msg.meta || state.ctx.library[state.detail.id]?.preview || null;
+            const videos = Array.isArray(meta?.videos) ? meta.videos : [];
+            const seasons = [...new Set(videos.map((v) => v.season).filter((s) => s !== undefined))].sort((a, b) => (a || 99) - (b || 99));
+            const libItem = state.ctx.library[state.detail.id];
+            const season = state.detail.season ?? (libItem?.season ?? seasons.find((s) => s > 0) ?? seasons[0] ?? null);
+            let next = { ...state, detail: { ...state.detail, meta, metaAddon: msg.addonName, metaStatus: meta ? 'ready' : 'error', season } };
+            // Filme (ou meta sem lista de vídeos): o id do vídeo é o próprio id.
+            if (meta && !state.detail.videoId && videos.length === 0) {
+                const videoId = meta.behaviorHints?.defaultVideoId || meta.id || state.detail.id;
+                return loadStreams(next, videoId);
+            }
+            if (!meta && !state.detail.videoId) return loadStreams(next, state.detail.id);
+            return { state: next, effects: [] };
+        }
+        case 'SelectSeason':
+            return { state: { ...state, detail: { ...state.detail, season: msg.season } }, effects: [] };
+        case 'SelectVideo':
+            return loadStreams(state, msg.videoId);
+        case 'StreamsLoaded': {
+            if (!state.detail || state.detail.streamsReq !== msg.reqId) return { state, effects: [] };
+            const streams = state.detail.streams.map((g) => g.transportUrl !== msg.transportUrl ? g
+                : msg.error ? { ...g, status: 'error', error: msg.error }
+                    : { ...g, status: 'ready', streams: msg.streams });
+            return { state: { ...state, detail: { ...state.detail, streams } }, effects: [] };
+        }
+
+        case 'ToggleLibrary': {
+            const { preview } = msg;
+            const prev = state.ctx.library[preview.id];
+            return { state: updateLibrary(state, preview.id, { preview, type: preview.type, inLibrary: !(prev && prev.inLibrary) }), effects: [] };
+        }
+        case 'UpdateProgress': {
+            const { preview, videoId, time, duration, season, episode } = msg;
+            const watched = duration > 0 && time / duration >= WATCHED_THRESHOLD;
+            const prev = state.ctx.library[preview.id] || {};
+            const watchedVideos = { ...(prev.watchedVideos || {}) };
+            if (watched) watchedVideos[videoId] = true;
+            return {
+                state: updateLibrary(state, preview.id, {
+                    preview, type: preview.type, videoId, season, episode,
+                    timeOffset: watched ? 0 : time, duration, watchedVideos,
+                    watched: preview.type === 'movie' ? watched || !!prev.watched : !!prev.watched
+                }),
+                effects: [], silent: true // não re-renderiza durante o play
+            };
+        }
+        case 'DismissContinue':
+            return { state: updateLibrary(state, msg.id, { timeOffset: 0 }), effects: [] };
+
+        case 'SetServerUrl': {
+            const settings = { ...state.ctx.settings, serverUrl: msg.url.trim().replace(/\/+$/, '') };
+            save(STORAGE.settings, settings);
+            return { state: { ...state, ctx: { ...state.ctx, settings } }, effects: [(d) => d({ type: 'CheckServer' })] };
+        }
+        case 'CheckServer': {
+            const url = state.ctx.settings.serverUrl;
+            const effect = async (dispatch) => {
+                const controller = new AbortController();
+                const timer = setTimeout(() => controller.abort(), 2000);
+                try {
+                    const resp = await fetch(`${url}/settings`, { signal: controller.signal });
+                    const body = resp.ok ? await resp.json() : null;
+                    dispatch({ type: 'ServerStatus', status: resp.ok ? 'online' : 'offline', version: body?.values?.serverVersion });
+                } catch {
+                    dispatch({ type: 'ServerStatus', status: 'offline' });
+                } finally {
+                    clearTimeout(timer);
+                }
+            };
+            return { state: { ...state, server: { status: 'checking' } }, effects: [effect] };
+        }
+        case 'ServerStatus':
+            return { state: { ...state, server: { status: msg.status, version: msg.version } }, effects: [] };
+
+        default:
+            console.warn('Msg desconhecida', msg);
+            return { state, effects: [] };
+    }
+}
+
+export function createStore() {
+    let state = initialState();
+    const listeners = new Set();
+    const dispatch = (msg) => {
+        const result = update(state, msg);
+        state = result.state;
+        if (!result.silent) listeners.forEach((l) => l(state, msg, result));
+        result.effects.forEach((effect) => {
+            Promise.resolve().then(() => effect(dispatch)).catch((e) => console.error('effect falhou', e));
+        });
+    };
+    return {
+        getState: () => state,
+        dispatch,
+        subscribe: (l) => (listeners.add(l), () => listeners.delete(l))
+    };
+}

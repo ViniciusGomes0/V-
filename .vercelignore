@@ -1,0 +1,3 @@
+# O instalador (89 MB) vai para o GitHub Releases, não para a Vercel.
+dist/
+build/

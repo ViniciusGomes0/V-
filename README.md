@@ -1,0 +1,129 @@
+# V+ — protótipo de cliente compatível com addons do Stremio
+
+Cliente web sem dependências que implementa o **protocolo de addons do Stremio**
+(veja `../STREMIO-ENGENHARIA-REVERSA.md`). Funciona com qualquer addon que sirva
+`/manifest.json` + `/{resource}/{type}/{id}.json` com CORS.
+
+## Rodar
+
+```powershell
+node prototipo/server.js
+```
+
+Abra http://localhost:4170. Requer Node 18+ e nenhum `npm install`.
+
+## Publicar na Vercel
+
+O site é 100% estático: a Vercel serve a pasta `public/`, incluindo o addon de demonstração em `public/addon/`.
+O `VPlus.exe` fica no GitHub Releases, porque tem 89 MB e consumiria a banda da Vercel.
+
+**1. Subir o código para o GitHub.** Coloque no repositório só a pasta `prototipo/` (não envie `stremio-src/`).
+O `.gitignore` já deixa `dist/` e `build/` de fora.
+
+```powershell
+cd prototipo
+git init
+git add .
+git commit -m "V+"
+git branch -M main
+git remote add origin https://github.com/SEU_USUARIO/vplus.git
+git push -u origin main
+```
+
+Crie o repositório vazio em github.com/new antes do `push`.
+
+**2. Publicar o instalador.** Gere o exe com `node build-app.js`. No GitHub, abra **Releases → Draft a new release**,
+crie a tag `v1.0.0`, anexe `dist/VPlus.exe` e publique.
+
+**3. Apontar o botão para o release.** Em `public/app-info.json`:
+
+```json
+{ "app": "vplus", "desktop": false, "installerUrl": "https://github.com/SEU_USUARIO/vplus/releases/latest/download/VPlus.exe" }
+```
+
+Faça commit e push. O link `releases/latest/download/VPlus.exe` sempre aponta para o release mais novo.
+Enquanto o campo estiver vazio, o botão mostra "Instalador indisponível".
+
+**4. Criar o projeto na Vercel.** Em vercel.com, use **Add New → Project → Import** e escolha o repositório.
+Framework: **Other**. Se o repositório for a pasta `V+` inteira, defina **Root Directory = `prototipo`**.
+O `vercel.json` já configura a pasta `public/` e o CORS do addon. Clique em **Deploy**.
+
+**5. Domínio (opcional).** Em **Settings → Domains**, adicione o domínio e crie no registrador os registros DNS que a Vercel mostrar.
+Configure o domínio antes de divulgar o link: addons e biblioteca ficam salvos por endereço.
+
+Cada `git push` gera um novo deploy automaticamente.
+
+**Para adicionar filmes ao addon de demonstração**, edite a lista em `tools/build-addon.js`, rode
+`node tools/build-addon.js` e faça commit dos arquivos gerados em `public/addon/`.
+
+## App para Windows (botão "Instale nosso app")
+
+```powershell
+node prototipo/build-app.js
+```
+
+O comando gera `prototipo/dist/VPlus.exe` (cerca de 89 MB), um executável único com o Node, o `server.js` e
+todos os arquivos de `public/` embutidos (Node Single Executable Applications + `postject`).
+O botão no topo do site baixa esse arquivo de `/download/VPlus.exe`.
+
+Ao abrir o `VPlus.exe`:
+1. ele se copia para `%LOCALAPPDATA%\Programs\VPlus\` e cria o atalho **V+** na Área de Trabalho e no Menu Iniciar;
+2. sobe o servidor em `127.0.0.1:4171`, ou em outra porta se essa estiver ocupada;
+3. abre o app numa janela própria (Edge ou Chrome em modo `--app`, sem barra de endereço);
+4. encerra quando a janela fecha, ou depois de 3 minutos sem atividade.
+
+Dentro do app instalado, o botão some. Log: `%LOCALAPPDATA%\Programs\VPlus\vplus.log`.
+Flags: `--portable` (roda sem instalar) e `--no-window` (só o servidor, para testes).
+Para desinstalar, apague essa pasta e os dois atalhos **V+**.
+
+O exe não tem assinatura digital, então o SmartScreen avisa na primeira execução
+("Mais informações → Executar assim mesmo").
+
+**Ícone:** desenhado em código por `tools/make-icon.js`, sem dependências. O build roda esse script e gera
+`assets/vplus.ico` (16–256 px), usado no exe e nos atalhos, e `public/icon-192.png` / `icon-512.png`, usados como favicon e ícone da janela.
+Para mudar cores ou formas, edite as constantes no topo do script e gere o build de novo. O ícone e os dados de versão
+(nome "V+", versão lida do `APP_VERSION` do `server.js`) são gravados com o `rcedit` do Electron. O build confere o hash do
+binário antes de usar.
+
+## O que já funciona
+
+| Recurso | Onde |
+|---|---|
+| Instalar/remover addons por URL (`https://…/manifest.json` ou `stremio://…`), persistido no navegador | `js/store.js`, tela Addons |
+| Roteamento por `resource` + `types` + `idPrefixes`, igual ao stremio-core | `js/addons.js` → `supports()` |
+| Board: todos os catálogos sem extra obrigatório, carregados em paralelo | `LoadBoard` |
+| Busca: catálogos que declaram o extra `search` | `LoadSearch` |
+| Detalhes: meta do primeiro addon que responde + streams de **todos** os addons, agrupados | `LoadDetail` |
+| Séries: temporadas, episódios, streams por `tt…:temporada:episódio` | `SelectVideo` |
+| Player: MP4/WebM, HLS (nativo ou hls.js), YouTube, iframe, link externo | `js/player.js` |
+| Torrent via streaming server local (`POST /{hash}/create` → `/{hash}/{idx}`), com fallback para transcodificação `/hlsv2/…/master.m3u8` | `createTorrent()` |
+| Legendas do stream e de addons `subtitles` (SRT → VTT no navegador) | `loadAddonSubtitles()` |
+| Progresso, retomar de onde parou, "Continuar assistindo", assistido com 70% | `UpdateProgress` |
+| Biblioteca local | `ToggleLibrary` |
+| Eventos `player` (start/pause/stop) para addons que os declaram | `sendPlayerEvent()` |
+
+## Addons padrão
+
+- **Cinemeta** (`v3-cinemeta.strem.io`): metadados e catálogos com ids IMDb. É um serviço da Stremio: serve para desenvolver, mas um produto próprio deve ter um addon de metadados seu (por exemplo sobre a API do TMDB).
+- **V+ Filmes Abertos** (`/addon/manifest.json`, arquivos estáticos gerados por `tools/build-addon.js`): addon de exemplo com filmes de licença aberta da Blender Foundation. Ele usa ids IMDb, então os metadados vêm do Cinemeta e os streams vêm daqui, o que demonstra a agregação entre addons.
+
+## Arquitetura
+
+```
+public/js/
+  addons.js   transporte HTTP, montagem de URL, roteamento, tipo de stream
+  store.js    runtime Msg → update → effects (modelo do stremio-core)
+  app.js      rotas por hash e telas (Board, Busca, Detalhe, Biblioteca, Addons)
+  player.js   resolve o Stream numa URL tocável, legendas e progresso
+  util.js     escape de HTML, validação de URL, patch de listas
+server.js     arquivos estáticos + addon de exemplo
+```
+
+Todo dado vindo de addons passa por `esc()` / `safeUrl()` antes de ir para o DOM.
+
+## Limitações conhecidas
+
+- **Torrent**: precisa de um streaming server compatível em `127.0.0.1:11470` que aceite CORS da origem do app. O servidor oficial do Stremio só libera as origens dele, então nesta máquina ele aparece como "Offline". Para um produto próprio, o caminho é um servidor local aberto (webtorrent/torrent-stream + ffmpeg) com as mesmas rotas.
+- RAR/ZIP/NZB e `magnet:` ficam desabilitados (dependem do servidor).
+- Não tem conta nem sincronização na nuvem: biblioteca e addons ficam no `localStorage`.
+- Não tem autoplay do próximo episódio (`bingeGroup`) nem addons configuráveis com tela de configuração.

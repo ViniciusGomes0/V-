@@ -1,0 +1,493 @@
+// V+ — telas e roteamento (o papel do stremio-web: só desenha o estado do store).
+
+import { createStore } from './store.js';
+import { streamKind, hasResource, CINEMETA_URL } from './addons.js';
+import { esc, safeUrl, encodePayload, decodePayload, patchList, formatTime } from './util.js';
+import { mountPlayer } from './player.js';
+
+const store = createStore();
+const view = document.getElementById('view');
+const toastEl = document.getElementById('toast');
+
+// ---------------------------------------------------------------------------
+// Rotas (hash)
+// ---------------------------------------------------------------------------
+function parseRoute() {
+    const [pathPart, queryPart = ''] = location.hash.replace(/^#/, '').split('?');
+    const parts = pathPart.split('/').filter(Boolean).map(decodeURIComponent);
+    const query = new URLSearchParams(queryPart);
+    switch (parts[0]) {
+        case 'search': return { name: 'search', query: query.get('q') || '' };
+        case 'detail': return { name: 'detail', type: parts[1], id: parts[2], videoId: parts[3] };
+        case 'player': return { name: 'player', payload: query.get('p') };
+        case 'library': return { name: 'library' };
+        case 'addons': return { name: 'addons' };
+        default: return { name: 'board' };
+    }
+}
+
+let route = parseRoute();
+let mounted = null; // { name, key, update(state), destroy() }
+
+const href = {
+    detail: (type, id, videoId) => `#/detail/${encodeURIComponent(type)}/${encodeURIComponent(id)}${videoId ? '/' + encodeURIComponent(videoId) : ''}`,
+    player: (payload) => `#/player?p=${encodePayload(payload)}`
+};
+
+function loadRoute() {
+    const { ctx } = store.getState();
+    if (!ctx.ready) return;
+    if (route.name === 'board') store.dispatch({ type: 'LoadBoard' });
+    if (route.name === 'search') store.dispatch({ type: 'LoadSearch', query: route.query });
+    if (route.name === 'detail') {
+        const d = store.getState().detail;
+        // Ao voltar do player para o mesmo título, reaproveita o que já foi carregado.
+        if (!d || d.type !== route.type || d.id !== route.id) {
+            store.dispatch({ type: 'LoadDetail', itemType: route.type, id: route.id, videoId: route.videoId });
+        } else if (route.videoId && d.videoId !== route.videoId) {
+            store.dispatch({ type: 'SelectVideo', videoId: route.videoId });
+        }
+    }
+}
+
+function routeKey(r) {
+    return r.name === 'player' ? `player:${r.payload}` : r.name === 'detail' ? `detail:${r.type}:${r.id}` : r.name;
+}
+
+function render() {
+    const state = store.getState();
+    const key = routeKey(route);
+    if (!mounted || mounted.key !== key) {
+        mounted?.destroy?.();
+        view.innerHTML = '';
+        document.body.classList.toggle('is-player', route.name === 'player');
+        mounted = { key, ...screens[route.name](view, route) };
+        window.scrollTo(0, 0);
+    }
+    mounted.update?.(state);
+    document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === route.name));
+}
+
+window.addEventListener('hashchange', () => {
+    route = parseRoute();
+    render();
+    loadRoute();
+});
+
+store.subscribe((state, msg, result) => {
+    if (result.event === 'reload') loadRoute();
+    if (result.toast) toast(result.toast);
+    render();
+});
+
+function toast(text) {
+    toastEl.textContent = text;
+    toastEl.classList.add('show');
+    clearTimeout(toast.t);
+    toast.t = setTimeout(() => toastEl.classList.remove('show'), 2800);
+}
+
+// ---------------------------------------------------------------------------
+// Componentes
+// ---------------------------------------------------------------------------
+function posterCard(meta, library) {
+    const img = safeUrl(meta.poster);
+    const item = library[meta.id];
+    const progress = item && item.duration && item.timeOffset ? Math.min(100, (item.timeOffset / item.duration) * 100) : 0;
+    const year = meta.releaseInfo || meta.year || '';
+    return `
+        <a class="card" href="${href.detail(meta.type, meta.id)}" title="${esc(meta.name)}">
+            <div class="poster ${meta.posterShape === 'landscape' ? 'landscape' : ''}">
+                ${img ? `<img loading="lazy" src="${esc(img)}" alt="" onerror="this.remove()">` : ''}
+                <span class="poster-fallback">${esc((meta.name || '?').slice(0, 1))}</span>
+                ${item?.watched ? '<span class="badge-watched" title="Assistido">✓</span>' : ''}
+                ${progress ? `<span class="progress"><i style="width:${progress}%"></i></span>` : ''}
+            </div>
+            <div class="card-title">${esc(meta.name)}</div>
+            <div class="card-sub">${esc(year)}</div>
+        </a>`;
+}
+
+function catalogRow(row, library) {
+    const typeLabel = { movie: 'Filmes', series: 'Séries', channel: 'Canais', tv: 'TV' }[row.catalog.type] || row.catalog.type;
+    let body;
+    if (row.status === 'loading') body = `<div class="row-scroll">${'<div class="card skeleton"><div class="poster"></div></div>'.repeat(8)}</div>`;
+    else if (row.status === 'error') body = `<p class="muted small">Falhou ao carregar: ${esc(row.error)}</p>`;
+    else if (!row.metas.length) body = `<p class="muted small">Nenhum resultado.</p>`;
+    else body = `<div class="row-scroll">${row.metas.slice(0, 40).map((m) => posterCard({ type: row.catalog.type, ...m }, library)).join('')}</div>`;
+    return `
+        <section class="row">
+            <header class="row-head">
+                <h2>${esc(row.title)} <span class="muted">· ${esc(typeLabel)}</span></h2>
+                <span class="addon-chip">${esc(row.addon.manifest.name)}</span>
+            </header>
+            ${body}
+        </section>`;
+}
+
+function continueWatchingRow(library) {
+    const items = Object.values(library)
+        .filter((i) => i.timeOffset > 0 && i.preview)
+        .sort((a, b) => b.mtime - a.mtime);
+    if (!items.length) return '';
+    return `
+        <section class="row" data-key="continue">
+            <header class="row-head"><h2>Continuar assistindo</h2></header>
+            <div class="row-scroll">
+                ${items.map((i) => {
+                    const pct = i.duration ? Math.min(100, (i.timeOffset / i.duration) * 100) : 0;
+                    const ep = i.season != null && i.episode != null ? `T${i.season} · E${i.episode}` : '';
+                    const img = safeUrl(i.preview.poster);
+                    return `
+                    <div class="card">
+                        <a href="${href.detail(i.preview.type, i.id, i.preview.type === 'movie' ? '' : i.videoId)}">
+                            <div class="poster">
+                                ${img ? `<img loading="lazy" src="${esc(img)}" alt="" onerror="this.remove()">` : ''}
+                                <span class="poster-fallback">${esc((i.preview.name || '?').slice(0, 1))}</span>
+                                <span class="progress"><i style="width:${pct}%"></i></span>
+                            </div>
+                            <div class="card-title">${esc(i.preview.name)}</div>
+                            <div class="card-sub">${esc(ep || formatTime(i.timeOffset) + ' de ' + formatTime(i.duration))}</div>
+                        </a>
+                        <button class="link-btn small" data-action="dismiss-continue" data-id="${esc(i.id)}">Remover</button>
+                    </div>`;
+                }).join('')}
+            </div>
+        </section>`;
+}
+
+function emptyAddonsHint() {
+    return `<div class="empty"><p>Nenhum addon instalado.</p><a class="btn" href="#/addons">Instalar addons</a></div>`;
+}
+
+// ---------------------------------------------------------------------------
+// Telas
+// ---------------------------------------------------------------------------
+const screens = {
+    board(root) {
+        root.innerHTML = `<div class="page"><div id="continue"></div><div id="rows"></div></div>`;
+        const rowsEl = root.querySelector('#rows');
+        const contEl = root.querySelector('#continue');
+        let lastLib;
+        return {
+            update(state) {
+                if (!state.ctx.ready) { rowsEl.innerHTML = '<p class="muted">Carregando addons…</p>'; return; }
+                if (!state.ctx.addons.length) { rowsEl.innerHTML = emptyAddonsHint(); return; }
+                if (lastLib !== state.ctx.library) {
+                    contEl.innerHTML = continueWatchingRow(state.ctx.library);
+                    lastLib = state.ctx.library;
+                    rowsEl.innerHTML = ''; // biblioteca mudou: redesenha badges
+                }
+                patchList(rowsEl, state.board.rows, (r) => r.key, (r) => catalogRow(r, state.ctx.library));
+            }
+        };
+    },
+
+    search(root, r) {
+        document.getElementById('search-input').value = r.query;
+        root.innerHTML = `<div class="page"><h1 class="page-title" id="search-title"></h1><div id="rows"></div></div>`;
+        const rowsEl = root.querySelector('#rows');
+        return {
+            update(state) {
+                root.querySelector('#search-title').textContent = state.search.query ? `Resultados para "${state.search.query}"` : 'Busque um filme ou série';
+                if (state.ctx.ready && !state.ctx.addons.some((a) => a.manifest.catalogs.length)) { rowsEl.innerHTML = emptyAddonsHint(); return; }
+                patchList(rowsEl, state.search.rows, (row) => row.key, (row) => catalogRow(row, state.ctx.library));
+            }
+        };
+    },
+
+    detail(root) {
+        root.innerHTML = `
+            <div class="detail">
+                <div class="backdrop" id="backdrop"></div>
+                <div class="detail-main">
+                    <div id="meta"></div>
+                    <div id="episodes"></div>
+                </div>
+                <aside class="streams" id="streams"></aside>
+            </div>`;
+        const els = { meta: root.querySelector('#meta'), episodes: root.querySelector('#episodes'), streams: root.querySelector('#streams'), backdrop: root.querySelector('#backdrop') };
+        const last = {};
+        return {
+            update(state) {
+                const d = state.detail;
+                if (!d) return;
+                const libItem = state.ctx.library[d.id];
+                if (last.meta !== d.meta || last.status !== d.metaStatus || last.lib !== libItem) {
+                    els.meta.innerHTML = renderMeta(d, libItem);
+                    const bg = safeUrl(d.meta?.background);
+                    els.backdrop.style.backgroundImage = bg ? `url("${bg.replace(/"/g, '%22')}")` : '';
+                }
+                if (last.meta !== d.meta || last.season !== d.season || last.videoId !== d.videoId || last.lib !== libItem) {
+                    els.episodes.innerHTML = renderEpisodes(d, libItem);
+                }
+                if (last.streams !== d.streams || last.server !== state.server.status) {
+                    els.streams.innerHTML = renderStreams(d, state);
+                }
+                Object.assign(last, { meta: d.meta, status: d.metaStatus, season: d.season, videoId: d.videoId, streams: d.streams, lib: libItem, server: state.server.status });
+            }
+        };
+    },
+
+    player(root, r) {
+        let payload;
+        try {
+            payload = decodePayload(r.payload || '');
+        } catch {
+            root.innerHTML = '<div class="page"><p>Link de player inválido.</p><a class="btn" href="#/">Voltar</a></div>';
+            return {};
+        }
+        return mountPlayer(root, payload, store);
+    },
+
+    library(root) {
+        root.innerHTML = `<div class="page"><h1 class="page-title">Biblioteca</h1><div id="lib"></div></div>`;
+        const el = root.querySelector('#lib');
+        return {
+            update(state) {
+                const items = Object.values(state.ctx.library).filter((i) => i.inLibrary && i.preview).sort((a, b) => b.mtime - a.mtime);
+                el.innerHTML = items.length
+                    ? `<div class="grid">${items.map((i) => posterCard(i.preview, state.ctx.library)).join('')}</div>`
+                    : '<p class="muted">Sua biblioteca está vazia. Use “Adicionar à biblioteca” na página de um título.</p>';
+            }
+        };
+    },
+
+    addons(root) {
+        root.innerHTML = `
+            <div class="page narrow">
+                <h1 class="page-title">Addons</h1>
+                <form class="install" id="install-form">
+                    <input id="install-url" type="url" placeholder="https://…/manifest.json" autocomplete="off" required>
+                    <button class="btn" id="install-btn">Instalar</button>
+                </form>
+                <p class="error" id="install-error"></p>
+                <div id="addon-list"></div>
+                <h2 class="section-title">Streaming server</h2>
+                <p class="muted small">Necessário para torrents. Se o app oficial estiver aberto nesta máquina, o servidor dele responde em 127.0.0.1:11470.</p>
+                <form class="install" id="server-form">
+                    <input id="server-url" type="url" required>
+                    <button class="btn ghost">Salvar e testar</button>
+                </form>
+                <p id="server-status" class="small"></p>
+                <h2 class="section-title">Dados locais</h2>
+                <button class="btn ghost" data-action="reset-addons">Restaurar addons padrão</button>
+            </div>`;
+        const serverInput = root.querySelector('#server-url');
+        serverInput.value = store.getState().ctx.settings.serverUrl;
+        root.querySelector('#install-form').addEventListener('submit', (e) => {
+            e.preventDefault();
+            store.dispatch({ type: 'InstallAddon', url: root.querySelector('#install-url').value });
+        });
+        root.querySelector('#server-form').addEventListener('submit', (e) => {
+            e.preventDefault();
+            store.dispatch({ type: 'SetServerUrl', url: serverInput.value });
+        });
+        let lastAddons;
+        return {
+            update(state) {
+                const { installing, error } = state.addonsPage;
+                root.querySelector('#install-btn').disabled = installing;
+                root.querySelector('#install-btn').textContent = installing ? 'Instalando…' : 'Instalar';
+                root.querySelector('#install-error').textContent = error || '';
+                if (!installing && !error && lastAddons && state.ctx.addons.length > lastAddons.length) root.querySelector('#install-url').value = '';
+                const s = state.server;
+                root.querySelector('#server-status').innerHTML = {
+                    online: `<span class="dot ok"></span> Online${s.version ? ' · v' + esc(s.version) : ''}`,
+                    offline: '<span class="dot off"></span> Offline: streams de torrent ficam indisponíveis',
+                    checking: '<span class="dot"></span> Testando…',
+                    unknown: ''
+                }[s.status];
+                if (lastAddons !== state.ctx.addons) {
+                    root.querySelector('#addon-list').innerHTML = state.ctx.addons.map(renderAddon).join('') || '<p class="muted">Nenhum addon instalado.</p>';
+                    lastAddons = state.ctx.addons;
+                }
+            }
+        };
+    }
+};
+
+function renderMeta(d, libItem) {
+    if (d.metaStatus === 'loading') return '<div class="meta-head"><div class="poster big skeleton"></div><div><div class="sk-line w60"></div><div class="sk-line w40"></div></div></div>';
+    if (!d.meta) return `<div class="meta-head"><div><h1>${esc(d.id)}</h1><p class="muted">Nenhum addon instalado forneceu metadados para este título.</p></div></div>`;
+    const m = d.meta;
+    const poster = safeUrl(m.poster);
+    const facts = [m.releaseInfo || m.year, m.runtime, m.imdbRating && `★ ${m.imdbRating}`].filter(Boolean);
+    const genres = Array.isArray(m.genres) ? m.genres : Array.isArray(m.genre) ? m.genre : [];
+    const people = (label, list) => Array.isArray(list) && list.length ? `<p class="small"><span class="muted">${label}:</span> ${esc(list.slice(0, 5).join(', '))}</p>` : '';
+    const preview = { id: m.id || d.id, type: m.type || d.type, name: m.name, poster: m.poster };
+    return `
+        <div class="meta-head">
+            <div class="poster big">${poster ? `<img src="${esc(poster)}" alt="" onerror="this.remove()">` : ''}<span class="poster-fallback">${esc((m.name || '?')[0])}</span></div>
+            <div class="meta-info">
+                <h1>${esc(m.name)}</h1>
+                <p class="facts">${facts.map(esc).join(' · ')}</p>
+                ${genres.length ? `<p class="genres">${genres.map((g) => `<span>${esc(g)}</span>`).join('')}</p>` : ''}
+                <p class="desc">${esc(m.description || '')}</p>
+                ${people('Direção', m.director)}${people('Elenco', m.cast)}
+                <div class="actions">
+                    <button class="btn ${libItem?.inLibrary ? 'ghost' : ''}" data-action="toggle-library" data-preview="${esc(JSON.stringify(preview))}">
+                        ${libItem?.inLibrary ? '✓ Na biblioteca' : '+ Adicionar à biblioteca'}
+                    </button>
+                </div>
+                <p class="muted small">Metadados: ${esc(d.metaAddon || '')}</p>
+            </div>
+        </div>`;
+}
+
+function renderEpisodes(d, libItem) {
+    const videos = Array.isArray(d.meta?.videos) ? d.meta.videos : [];
+    if (!videos.length) return '';
+    const seasons = [...new Set(videos.map((v) => v.season).filter((s) => s !== undefined))].sort((a, b) => (a || 99) - (b || 99));
+    const list = videos
+        .filter((v) => seasons.length === 0 || v.season === d.season)
+        .sort((a, b) => (a.episode ?? 0) - (b.episode ?? 0) || String(a.released).localeCompare(String(b.released)));
+    const watched = libItem?.watchedVideos || {};
+    return `
+        <section class="episodes">
+            <header class="row-head">
+                <h2>Episódios</h2>
+                ${seasons.length > 1 ? `<select data-action="select-season">${seasons.map((s) => `<option value="${esc(s)}" ${s === d.season ? 'selected' : ''}>${s === 0 ? 'Especiais' : 'Temporada ' + esc(s)}</option>`).join('')}</select>` : ''}
+            </header>
+            <ol class="ep-list">
+                ${list.map((v) => {
+                    const thumb = safeUrl(v.thumbnail);
+                    const released = v.released ? new Date(v.released) : null;
+                    const future = released && released > new Date();
+                    return `
+                    <li>
+                        <a class="ep ${v.id === d.videoId ? 'active' : ''} ${future ? 'future' : ''}" href="${href.detail(d.type, d.id, v.id)}">
+                            <div class="ep-thumb">${thumb ? `<img loading="lazy" src="${esc(thumb)}" alt="" onerror="this.remove()">` : ''}</div>
+                            <div class="ep-text">
+                                <strong>${v.episode != null ? esc(v.episode) + '. ' : ''}${esc(v.name || v.title || v.id)}</strong>
+                                <span class="muted small">${released ? esc(released.toLocaleDateString('pt-BR')) : ''}${watched[v.id] ? ' · ✓ assistido' : ''}</span>
+                            </div>
+                        </a>
+                    </li>`;
+                }).join('')}
+            </ol>
+        </section>`;
+}
+
+const KIND_LABEL = { url: 'HTTP', youtube: 'YouTube', torrent: 'Torrent', magnet: 'Magnet', frame: 'Embed', external: 'Externo', archive: 'Arquivo', nzb: 'Usenet', unknown: '?' };
+
+function playable(kind, serverOnline) {
+    if (kind === 'url' || kind === 'youtube' || kind === 'frame' || kind === 'external') return true;
+    if (kind === 'torrent') return serverOnline;
+    return false;
+}
+
+function renderStreams(d, state) {
+    if (!d.videoId) {
+        return `<h2>Streams</h2><p class="muted small">${d.meta?.videos?.length ? 'Escolha um episódio para ver os streams.' : 'Carregando…'}</p>`;
+    }
+    if (!d.streams.length) return '<h2>Streams</h2><p class="muted small">Nenhum addon instalado fornece streams para este título.</p>';
+    const serverOnline = state.server.status === 'online';
+    const meta = d.meta || {};
+    const video = (meta.videos || []).find((v) => v.id === d.videoId);
+    const preview = { id: meta.id || d.id, type: meta.type || d.type, name: meta.name || d.id, poster: meta.poster };
+    const groups = d.streams.map((g) => {
+        let body;
+        if (g.status === 'loading') body = '<div class="sk-line w80"></div><div class="sk-line w60"></div>';
+        else if (g.status === 'error') body = `<p class="muted small">Erro: ${esc(g.error)}</p>`;
+        else if (!g.streams.length) body = '<p class="muted small">Sem streams.</p>';
+        else body = g.streams.map((s) => {
+            const kind = streamKind(s);
+            const ok = playable(kind, serverOnline);
+            const title = s.title || s.description || '';
+            const payload = { stream: s, preview, videoId: d.videoId, season: video?.season, episode: video?.episode, addonName: g.addonName, videoTitle: video?.name || video?.title };
+            const tag = ok ? 'a' : 'div';
+            const attrs = ok ? `href="${href.player(payload)}"` : `title="${kind === 'torrent' ? 'Requer streaming server online' : 'Tipo de stream não suportado no protótipo'}"`;
+            return `
+                <${tag} class="stream ${ok ? '' : 'disabled'}" ${attrs}>
+                    <span class="stream-name">${esc(s.name || g.addonName)}</span>
+                    <span class="stream-desc">${esc(title).replace(/\n/g, '<br>')}</span>
+                    <span class="kind kind-${kind}">${KIND_LABEL[kind]}</span>
+                </${tag}>`;
+        }).join('');
+        return `<div class="stream-group"><h3>${esc(g.addonName)}</h3>${body}</div>`;
+    }).join('');
+    return `<h2>Streams${video ? ` <span class="muted">· T${esc(video.season)} E${esc(video.episode)}</span>` : ''}</h2>${groups}`;
+}
+
+function renderAddon(addon) {
+    const m = addon.manifest;
+    const logo = safeUrl(m.logo);
+    const resources = m.resources.map((r) => (typeof r === 'string' ? r : r.name));
+    if (m.catalogs.length && !resources.includes('catalog')) resources.unshift('catalog');
+    const isCore = addon.transportUrl === CINEMETA_URL;
+    return `
+        <article class="addon">
+            <div class="addon-logo">${logo ? `<img src="${esc(logo)}" alt="" onerror="this.remove()">` : ''}<span>${esc(m.name[0])}</span></div>
+            <div class="addon-info">
+                <h3>${esc(m.name)} <span class="muted small">v${esc(m.version)}</span></h3>
+                <p class="small">${esc(m.description || '')}</p>
+                <p class="tags">${m.types.map((t) => `<span>${esc(t)}</span>`).join('')}${resources.map((r) => `<span class="res">${esc(r)}</span>`).join('')}</p>
+                <code class="small">${esc(addon.transportUrl)}</code>
+            </div>
+            <button class="btn ghost small" data-action="uninstall" data-url="${esc(addon.transportUrl)}" ${isCore ? 'title="Sem o Cinemeta não há metadados para ids IMDb"' : ''}>Remover</button>
+        </article>`;
+}
+
+// ---------------------------------------------------------------------------
+// Eventos globais (delegação)
+// ---------------------------------------------------------------------------
+document.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-action]');
+    if (!el || el.tagName === 'SELECT') return;
+    const action = el.dataset.action;
+    if (action === 'toggle-library') store.dispatch({ type: 'ToggleLibrary', preview: JSON.parse(el.dataset.preview) });
+    if (action === 'uninstall') {
+        const addon = store.getState().ctx.addons.find((a) => a.transportUrl === el.dataset.url);
+        if (addon && confirm(`Remover o addon "${addon.manifest.name}"?`)) store.dispatch({ type: 'UninstallAddon', transportUrl: el.dataset.url });
+    }
+    if (action === 'reset-addons' && confirm('Voltar para os addons padrão (Cinemeta + V+ Filmes Abertos)?')) store.dispatch({ type: 'ResetAddons' });
+    if (action === 'dismiss-continue') store.dispatch({ type: 'DismissContinue', id: el.dataset.id });
+});
+
+document.addEventListener('change', (e) => {
+    if (e.target.dataset.action === 'select-season') store.dispatch({ type: 'SelectSeason', season: Number(e.target.value) });
+});
+
+document.getElementById('search-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const q = document.getElementById('search-input').value.trim();
+    if (q) location.hash = `#/search?q=${encodeURIComponent(q)}`;
+});
+
+// ---------------------------------------------------------------------------
+// "Instale nosso app": no site mostra o botão de download; dentro do app
+// instalado (VPlus.exe) esconde o botão e avisa o processo que a janela está viva.
+// ---------------------------------------------------------------------------
+(async function setupInstallButton() {
+    const btn = document.getElementById('install-app');
+    let info = null;
+    try {
+        info = await (await fetch('/app-info.json', { cache: 'no-store' })).json();
+    } catch { /* servidor sem essa rota */ }
+    if (info?.desktop) {
+        document.body.classList.add('is-desktop');
+        const beat = () => fetch('/heartbeat', { cache: 'no-store' }).catch(() => {});
+        beat();
+        setInterval(beat, 20000);
+        return;
+    }
+    btn.hidden = false;
+    // installerUrl vem de app-info.json: "/download/VPlus.exe" no servidor local ou o link do GitHub Releases.
+    const installerUrl = info?.installerUrl ? safeUrl(new URL(info.installerUrl, location.href)) : '';
+    if (installerUrl) btn.href = installerUrl;
+    btn.addEventListener('click', (e) => {
+        if (!installerUrl) {
+            e.preventDefault();
+            toast('Instalador indisponível no momento.');
+            return;
+        }
+        document.getElementById('install-dialog').showModal();
+    });
+})();
+
+// Exposto para depuração no console (como getDebugState do core-web).
+window.vplus = { store, hasResource };
+
+render();
+store.dispatch({ type: 'Init' });
