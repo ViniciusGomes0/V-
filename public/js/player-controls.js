@@ -21,6 +21,7 @@ const ICONS = {
     muted: '<path d="M4 9v6h4l5 4V5L8 9H4Zm12.6 3 2.7-2.7-1.4-1.4-2.7 2.7-2.7-2.7-1.4 1.4 2.7 2.7-2.7 2.7 1.4 1.4 2.7-2.7 2.7 2.7 1.4-1.4-2.7-2.7Z"/>',
     fullscreen: '<path d="M4 4h6v2H6v4H4V4Zm10 0h6v6h-2V6h-4V4ZM4 14h2v4h4v2H4v-6Zm14 0h2v6h-6v-2h4v-4Z"/>',
     exitFullscreen: '<path d="M8 4h2v6H4V8h4V4Zm6 0h2v4h4v2h-6V4ZM4 14h6v6H8v-4H4v-2Zm10 0h6v2h-4v4h-2v-6Z"/>',
+    tv: '<path d="M21 3H3a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5v2h8v-2h5a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2Zm0 14H3V5h18v12ZM10 8v6l5-3-5-3Z"/>',
     cast: '<path d="M1 18v3h3a3 3 0 0 0-3-3Zm0-4v2a5 5 0 0 1 5 5h2a7 7 0 0 0-7-7Zm0-4v2a9 9 0 0 1 9 9h2A11 11 0 0 0 1 10Zm20-7H3a2 2 0 0 0-2 2v3h2V5h18v14h-7v2h7a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2Z"/>',
     casting: '<path d="M1 18v3h3a3 3 0 0 0-3-3Zm0-4v2a5 5 0 0 1 5 5h2a7 7 0 0 0-7-7Zm18-7H5v1.63A13 13 0 0 1 13.37 17H19V7ZM1 10v2a9 9 0 0 1 9 9h2A11 11 0 0 0 1 10Zm20-7H3a2 2 0 0 0-2 2v3h2V5h18v14h-7v2h7a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2Z"/>'
 };
@@ -55,6 +56,7 @@ export function controlsMarkup() {
                         ${[0.5, 0.75, 1, 1.25, 1.5, 2].map((v) => `<option value="${v}" ${v === 1 ? 'selected' : ''}>${v.toLocaleString(lang)}×</option>`).join('')}
                     </select>
                 </label>
+                <button class="pc-btn" data-pc="tv" aria-label="${esc(t('tv.button'))}" title="${esc(t('tv.button'))}" hidden>${icon('tv')}</button>
                 <button class="pc-btn" data-pc="cast" aria-label="${esc(t('pc.cast'))}" title="${esc(t('pc.cast'))}" hidden>${icon('cast')}</button>
                 <button class="pc-btn" data-pc="fullscreen" aria-label="${esc(t('pc.fullscreen'))}">${icon('fullscreen')}</button>
             </div>

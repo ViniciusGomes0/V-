@@ -15,7 +15,7 @@ const path = require('path');
 const os = require('os');
 const { spawn, execFileSync } = require('child_process');
 
-const APP_VERSION = '1.0.2';
+const APP_VERSION = '1.1.0';
 const ADDON_PREFIX = '/addon';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DIST_EXE = path.join(__dirname, 'dist', 'VPlus.exe');
@@ -197,6 +197,7 @@ function handleRequest(req, res) {
                 ...base,
                 version: APP_VERSION,
                 webVersion: activeWeb ? activeWeb.commit.slice(0, 7) : 'embutida',
+                dlna: process.platform === 'win32', // envio para TV disponível neste servidor
                 desktop: IS_DESKTOP,
                 installerUrl: localInstaller || base.installerUrl || ''
             });
@@ -212,6 +213,7 @@ function handleRequest(req, res) {
             res.writeHead(204);
             return res.end();
         }
+        if (urlPath.startsWith('/tv/')) return handleTvRoute(urlPath, req, res); // TV por DLNA (só no PC)
         if (IS_DESKTOP && urlPath === '/update/status') return sendJSON(res, 200, publicUpdateState());
         if (IS_DESKTOP && urlPath === '/update/apply' && req.method === 'POST') {
             if (!sameOriginOnly(req)) return sendJSON(res, 403, { err: 'forbidden' });
@@ -600,6 +602,360 @@ function restartIntoNewExe() {
         updates.app = null;
     }
 }
+
+// ---------------------------------------------------------------------------
+// TV por DLNA (Samsung, LG e outras smart TVs que aparecem como "Media Renderer").
+//
+//  1. Descoberta: pergunta na rede (SSDP, 239.255.255.250:1900) quem é MediaRenderer.
+//  2. Conversão: o ffmpeg lê o stream do filme e entrega MPEG-TS com H.264 + AAC, que
+//     até TVs antigas tocam. Se o vídeo já for H.264 até 1080p, só copia (quase sem CPU).
+//  3. Servidor de mídia: escuta só no IP da rede local, num endereço com token secreto,
+//     e serve apenas o filme que está sendo enviado.
+//  4. Comandos: SetAVTransportURI + Play/Pause/Stop por SOAP (UPnP AVTransport).
+//
+// O ffmpeg não vem no .exe: é baixado na primeira vez (gyan.dev, compilação indicada
+// em ffmpeg.org), com o hash SHA-256 fixo abaixo conferido antes de usar.
+// ---------------------------------------------------------------------------
+const dgram = require('dgram');
+
+const FFMPEG_ZIP_URL = 'https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip';
+const FFMPEG_ZIP_SHA256 = 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd';
+const FFMPEG_ZIP_ENTRY = 'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe';
+const TOOLS_DIR = path.join(IS_DESKTOP ? INSTALL_DIR : path.join(os.homedir(), '.vplus-dev'), 'tools');
+const FFMPEG_EXE = process.env.VPLUS_FFMPEG || path.join(TOOLS_DIR, 'ffmpeg-9.1', 'ffmpeg.exe');
+const SSDP_ADDR = '239.255.255.250';
+const SSDP_PORT = 1900;
+
+const dlna = {
+    ffmpeg: { status: fs.existsSync(FFMPEG_EXE) ? 'ready' : 'missing', progress: 0, error: null },
+    devices: new Map(), // id → { id, name, model, ip, location, avTransport, rendering }
+    session: null, // { device, url, start, title, token, state, error, mode }
+    mediaServer: null,
+    mediaHost: null,
+    ffmpegProc: null
+};
+
+const dlnaLog = (...a) => (IS_DESKTOP ? log('[tv]', ...a) : console.log('[tv]', ...a));
+
+function isPrivateIp(ip) {
+    return /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(ip);
+}
+
+const xmlText = (xml, tag) => {
+    const m = new RegExp(`<(?:\\w+:)?${tag}[^>]*>([\\s\\S]*?)</(?:\\w+:)?${tag}>`, 'i').exec(xml);
+    return m ? m[1].trim().replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'") : '';
+};
+const xmlEscape = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+
+/** Procura TVs (MediaRenderer) na rede local. */
+async function discoverRenderers(timeoutMs = 3500) {
+    const locations = new Map(); // location → ip de quem respondeu
+    await new Promise((resolve) => {
+        const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+        const msg = Buffer.from([
+            'M-SEARCH * HTTP/1.1', `HOST: ${SSDP_ADDR}:${SSDP_PORT}`, 'MAN: "ssdp:discover"', 'MX: 2',
+            'ST: urn:schemas-upnp-org:device:MediaRenderer:1', '', ''
+        ].join('\r\n'));
+        sock.on('message', (buf, rinfo) => {
+            const loc = /^LOCATION:\s*(\S+)/im.exec(buf.toString());
+            if (loc && isPrivateIp(rinfo.address)) locations.set(loc[1], rinfo.address);
+        });
+        sock.on('error', () => resolve());
+        sock.bind(0, () => {
+            const send = () => sock.send(msg, SSDP_PORT, SSDP_ADDR, () => {});
+            send();
+            setTimeout(send, 400);
+            setTimeout(send, 1200);
+        });
+        setTimeout(() => { try { sock.close(); } catch { /* já fechado */ } resolve(); }, timeoutMs);
+    });
+
+    const found = [];
+    await Promise.all([...locations].map(async ([location, ip]) => {
+        try {
+            const u = new URL(location);
+            if (u.hostname !== ip) return; // a descrição precisa vir do mesmo aparelho que respondeu
+            const xml = await (await fetch(location, { signal: AbortSignal.timeout(4000) })).text();
+            const base = xmlText(xml, 'URLBase') || location;
+            const services = [...xml.matchAll(/<(?:\w+:)?service>([\s\S]*?)<\/(?:\w+:)?service>/gi)].map((m) => m[1]);
+            const control = (kind) => {
+                const svc = services.find((s) => xmlText(s, 'serviceType').includes(`:${kind}:`));
+                return svc ? new URL(xmlText(svc, 'controlURL'), base).toString() : null;
+            };
+            const avTransport = control('AVTransport');
+            if (!avTransport) return;
+            const id = crypto.createHash('sha1').update(xmlText(xml, 'UDN') || location).digest('hex').slice(0, 12);
+            const device = {
+                id,
+                ip,
+                location,
+                name: xmlText(xml, 'friendlyName') || ip,
+                model: [xmlText(xml, 'manufacturer'), xmlText(xml, 'modelName')].filter(Boolean).join(' '),
+                avTransport,
+                rendering: control('RenderingControl')
+            };
+            dlna.devices.set(id, device);
+            found.push(device);
+        } catch { /* aparelho que não respondeu direito */ }
+    }));
+    dlnaLog(`descoberta: ${found.length} TV(s)`, found.map((d) => `${d.name} (${d.ip})`).join(', '));
+    return found;
+}
+
+async function soap(controlUrl, service, action, args = {}) {
+    const body = `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+<s:Body><u:${action} xmlns:u="urn:schemas-upnp-org:service:${service}:1">${Object.entries(args).map(([k, v]) => `<${k}>${xmlEscape(v)}</${k}>`).join('')}</u:${action}></s:Body>
+</s:Envelope>`;
+    const resp = await fetch(controlUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/xml; charset="utf-8"', SOAPACTION: `"urn:schemas-upnp-org:service:${service}:1#${action}"` },
+        body,
+        signal: AbortSignal.timeout(8000)
+    });
+    const text = await resp.text();
+    if (!resp.ok) throw new Error(`${action}: TV respondeu ${resp.status} ${xmlText(text, 'errorDescription')}`.trim());
+    return text;
+}
+
+// ---------- ffmpeg ----------
+async function ensureFfmpeg() {
+    if (fs.existsSync(FFMPEG_EXE)) { dlna.ffmpeg.status = 'ready'; return; }
+    if (dlna.ffmpeg.status === 'downloading') return dlna.ffmpeg.promise;
+    dlna.ffmpeg = { status: 'downloading', progress: 0, error: null };
+    dlna.ffmpeg.promise = (async () => {
+        const dir = path.dirname(FFMPEG_EXE);
+        const zip = path.join(TOOLS_DIR, 'ffmpeg.zip.part');
+        fs.mkdirSync(TOOLS_DIR, { recursive: true });
+        try {
+            dlnaLog('baixando ffmpeg', FFMPEG_ZIP_URL);
+            const resp = await fetch(FFMPEG_ZIP_URL, { signal: AbortSignal.timeout(20 * 60 * 1000) });
+            if (!resp.ok) throw new Error(`download do conversor: HTTP ${resp.status}`);
+            const total = Number(resp.headers.get('content-length')) || 0;
+            const hash = crypto.createHash('sha256');
+            let got = 0;
+            await pipeline(Readable.fromWeb(resp.body), async function* (src) {
+                for await (const chunk of src) {
+                    hash.update(chunk);
+                    got += chunk.length;
+                    if (total) dlna.ffmpeg.progress = Math.round((got / total) * 100);
+                    yield chunk;
+                }
+            }, fs.createWriteStream(zip));
+            if (hash.digest('hex') !== FFMPEG_ZIP_SHA256) throw new Error('o conversor baixado não confere (sha256)');
+            const tmp = path.join(TOOLS_DIR, 'extract');
+            fs.rmSync(tmp, { recursive: true, force: true });
+            fs.mkdirSync(tmp, { recursive: true });
+            // tar.exe do Windows (bsdtar) abre .zip; extrai só o ffmpeg.exe.
+            const tar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+            execFileSync(tar, ['-xf', zip, '-C', tmp, FFMPEG_ZIP_ENTRY], { windowsHide: true, stdio: 'ignore' });
+            fs.mkdirSync(dir, { recursive: true });
+            fs.renameSync(path.join(tmp, ...FFMPEG_ZIP_ENTRY.split('/')), FFMPEG_EXE);
+            fs.rmSync(tmp, { recursive: true, force: true });
+            dlna.ffmpeg = { status: 'ready', progress: 100, error: null };
+            dlnaLog('ffmpeg pronto');
+        } catch (e) {
+            dlna.ffmpeg = { status: 'error', progress: 0, error: e.message };
+            dlnaLog('falha no ffmpeg:', e.message);
+            throw e;
+        } finally {
+            fs.rm(zip, { force: true }, () => {});
+        }
+    })();
+    return dlna.ffmpeg.promise;
+}
+
+const FFMPEG_INPUT_ARGS = ['-hide_banner', '-nostdin', '-protocol_whitelist', 'http,https,tcp,tls,crypto', '-user_agent', 'Mozilla/5.0 VPlus'];
+
+/** Descobre o codec do vídeo para decidir entre copiar ou converter. */
+function probe(url) {
+    return new Promise((resolve) => {
+        const p = spawn(FFMPEG_EXE, [...FFMPEG_INPUT_ARGS, '-i', url], { windowsHide: true });
+        let err = '';
+        p.stderr.on('data', (d) => { if (err.length < 20000) err += d; });
+        const timer = setTimeout(() => p.kill(), 20000);
+        p.on('close', () => {
+            clearTimeout(timer);
+            const v = /Stream #\S+.*?Video: (\w+)[^\n]*?(yuv\w+)?[^\n]*?, (\d+)x(\d+)/.exec(err);
+            resolve(v ? { codec: v[1], pix: v[2] || '', width: Number(v[3]), height: Number(v[4]) } : null);
+        });
+        p.on('error', () => { clearTimeout(timer); resolve(null); });
+    });
+}
+
+function ffmpegArgs(session) {
+    const copyVideo = session.mode === 'copy';
+    return [
+        ...FFMPEG_INPUT_ARGS, '-loglevel', 'error',
+        ...(session.start > 1 ? ['-ss', String(Math.floor(session.start))] : []),
+        '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5',
+        '-i', session.url,
+        '-map', '0:v:0', '-map', '0:a:0?', '-sn', '-dn',
+        ...(copyVideo
+            ? ['-c:v', 'copy']
+            : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-maxrate', '10M', '-bufsize', '20M',
+                '-profile:v', 'high', '-level', '4.1', '-pix_fmt', 'yuv420p', '-vf', "scale='min(1920,iw)':-2"]),
+        '-c:a', 'aac', '-ac', '2', '-b:a', '192k',
+        '-f', 'mpegts', '-mpegts_flags', '+resend_headers', 'pipe:1'
+    ];
+}
+
+// ---------- servidor de mídia (só para a TV) ----------
+function localIpFor(tvIp) {
+    const prefix = tvIp.split('.').slice(0, 3).join('.') + '.';
+    const addrs = Object.values(os.networkInterfaces()).flat().filter((a) => a && a.family === 'IPv4' && !a.internal);
+    return (addrs.find((a) => a.address.startsWith(prefix)) || addrs.find((a) => isPrivateIp(a.address)))?.address || null;
+}
+
+const DLNA_HEADERS = {
+    'Content-Type': 'video/mpeg',
+    'transferMode.dlna.org': 'Streaming',
+    'contentFeatures.dlna.org': 'DLNA.ORG_OP=00;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01700000000000000000000000000000',
+    'Cache-Control': 'no-store',
+    Connection: 'close'
+};
+
+function stopFfmpeg() {
+    if (dlna.ffmpegProc) {
+        try { dlna.ffmpegProc.kill(); } catch { /* já saiu */ }
+        dlna.ffmpegProc = null;
+    }
+}
+
+async function ensureMediaServer(tvIp) {
+    const host = localIpFor(tvIp);
+    if (!host) throw new Error('não achei o IP deste PC na rede da TV');
+    if (dlna.mediaServer && dlna.mediaHost === host) return;
+    if (dlna.mediaServer) dlna.mediaServer.close();
+    const server = http.createServer((req, res) => {
+        const s = dlna.session;
+        const ok = s && req.url === `/tv/${s.token}/video.ts` && (req.method === 'GET' || req.method === 'HEAD');
+        if (!ok || req.socket.remoteAddress?.replace('::ffff:', '') !== s.device.ip) { // só a TV escolhida
+            res.writeHead(404);
+            return res.end();
+        }
+        res.writeHead(200, DLNA_HEADERS);
+        if (req.method === 'HEAD') return res.end();
+        stopFfmpeg(); // a TV às vezes reabre a conexão: um ffmpeg por vez
+        const proc = spawn(FFMPEG_EXE, ffmpegArgs(s), { windowsHide: true });
+        dlna.ffmpegProc = proc;
+        let err = '';
+        proc.stderr.on('data', (d) => { if (err.length < 4000) err += d; });
+        proc.stdout.pipe(res);
+        proc.on('close', (code) => {
+            if (dlna.ffmpegProc === proc) dlna.ffmpegProc = null;
+            if (code && err && dlna.session === s) { s.error = err.trim().split('\n').pop(); dlnaLog('ffmpeg:', s.error); }
+            res.end();
+        });
+        req.on('close', () => { if (dlna.ffmpegProc === proc) stopFfmpeg(); });
+        dlnaLog(`TV conectou (${s.mode}), a partir de ${Math.floor(s.start)}s`);
+    });
+    await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, host, resolve);
+    });
+    dlna.mediaServer = server;
+    dlna.mediaHost = host;
+}
+
+// ---------- ações ----------
+async function dlnaPlay({ deviceId, url, start = 0, title = 'V+' }) {
+    const device = dlna.devices.get(deviceId);
+    if (!device) throw new Error('TV não encontrada; procure de novo');
+    const u = new URL(url);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('só streams http(s) podem ir para a TV');
+    if (dlna.session) await dlnaStop().catch(() => {});
+    const session = { device, url: u.toString(), start: Math.max(0, Number(start) || 0), title: String(title).slice(0, 120), token: crypto.randomBytes(16).toString('hex'), state: 'preparing', error: null, mode: null };
+    dlna.session = session;
+    try {
+        await ensureFfmpeg();
+        const info = await probe(session.url);
+        session.mode = info && info.codec === 'h264' && info.height <= 1080 && (!info.pix || info.pix === 'yuv420p') ? 'copy' : 'transcode';
+        dlnaLog('vídeo:', info ? `${info.codec} ${info.width}x${info.height}` : 'desconhecido', '→', session.mode);
+        await ensureMediaServer(device.ip);
+        const mediaUrl = `http://${dlna.mediaHost}:${dlna.mediaServer.address().port}/tv/${session.token}/video.ts`;
+        const meta = `<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="0" parentID="-1" restricted="1"><dc:title>${xmlEscape(session.title)}</dc:title><upnp:class>object.item.videoItem.movie</upnp:class><res protocolInfo="http-get:*:video/mpeg:${DLNA_HEADERS['contentFeatures.dlna.org']}">${xmlEscape(mediaUrl)}</res></item></DIDL-Lite>`;
+        await soap(device.avTransport, 'AVTransport', 'Stop', { InstanceID: 0 }).catch(() => {});
+        await soap(device.avTransport, 'AVTransport', 'SetAVTransportURI', { InstanceID: 0, CurrentURI: mediaUrl, CurrentURIMetaData: meta });
+        await soap(device.avTransport, 'AVTransport', 'Play', { InstanceID: 0, Speed: 1 });
+        if (dlna.session === session) session.state = 'playing';
+        dlnaLog(`enviado para ${device.name}`);
+    } catch (e) {
+        if (dlna.session === session) { session.state = 'error'; session.error = e.message; }
+        throw e;
+    }
+}
+
+async function dlnaControl(action) {
+    const s = dlna.session;
+    if (!s) return;
+    if (action === 'pause') { await soap(s.device.avTransport, 'AVTransport', 'Pause', { InstanceID: 0 }); s.state = 'paused'; }
+    if (action === 'resume') { await soap(s.device.avTransport, 'AVTransport', 'Play', { InstanceID: 0, Speed: 1 }); s.state = 'playing'; }
+}
+
+async function dlnaStop() {
+    const s = dlna.session;
+    dlna.session = null;
+    stopFfmpeg();
+    if (s) await soap(s.device.avTransport, 'AVTransport', 'Stop', { InstanceID: 0 }).catch(() => {});
+}
+
+async function dlnaPosition() {
+    const s = dlna.session;
+    if (!s || s.state !== 'playing') return null;
+    try {
+        const xml = await soap(s.device.avTransport, 'AVTransport', 'GetPositionInfo', { InstanceID: 0 });
+        const rel = xmlText(xml, 'RelTime').split(':').map(Number);
+        return rel.length === 3 && rel.every(isFinite) ? s.start + rel[0] * 3600 + rel[1] * 60 + rel[2] : null;
+    } catch {
+        return null;
+    }
+}
+
+async function dlnaStatus() {
+    const s = dlna.session;
+    return {
+        ffmpeg: { status: dlna.ffmpeg.status, progress: dlna.ffmpeg.progress, error: dlna.ffmpeg.error },
+        session: s ? { device: s.device.name, state: s.state, error: s.error, mode: s.mode, position: await dlnaPosition() } : null
+    };
+}
+
+function readJsonBody(req, limit = 16 * 1024) {
+    return new Promise((resolve, reject) => {
+        let data = '';
+        req.on('data', (c) => { data += c; if (data.length > limit) { reject(new Error('corpo grande demais')); req.destroy(); } });
+        req.on('end', () => { try { resolve(JSON.parse(data || '{}')); } catch { reject(new Error('JSON inválido')); } });
+        req.on('error', reject);
+    });
+}
+
+/** Rotas /tv/* do servidor local (só a janela do app pode chamar). */
+function handleTvRoute(urlPath, req, res) {
+    if (!sameOriginOnly(req)) return sendJSON(res, 403, { err: 'forbidden' });
+    const done = (p) => p.then((body) => sendJSON(res, 200, body ?? { ok: true })).catch((e) => sendJSON(res, 400, { err: e.message }));
+    if (urlPath === '/tv/devices' && req.method === 'GET') {
+        return done(discoverRenderers().then((list) => list.map(({ id, name, model }) => ({ id, name, model }))));
+    }
+    if (urlPath === '/tv/status' && req.method === 'GET') return done(dlnaStatus());
+    if (req.method !== 'POST') return sendJSON(res, 405, { err: 'method' });
+    if (urlPath === '/tv/play') {
+        return done(readJsonBody(req).then((b) => {
+            if (!dlna.devices.has(b.deviceId)) throw new Error('TV não encontrada; procure de novo');
+            let u;
+            try { u = new URL(b.url); } catch { throw new Error('endereço do vídeo inválido'); }
+            if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('só streams http(s) podem ir para a TV');
+            // Não espera a conversão/baixa terminar: a janela acompanha por /tv/status.
+            dlnaPlay(b).catch((e) => dlnaLog('falha ao enviar:', e.message));
+            return { ok: true };
+        }));
+    }
+    if (urlPath === '/tv/pause') return done(dlnaControl('pause'));
+    if (urlPath === '/tv/resume') return done(dlnaControl('resume'));
+    if (urlPath === '/tv/stop') return done(dlnaStop());
+    return sendJSON(res, 404, { err: 'not found' });
+}
+
+process.on('exit', () => stopFfmpeg());
 
 async function runDesktop() {
     if (!RUNNING_INSTALLED && !process.argv.includes('--portable')) {

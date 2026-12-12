@@ -17,6 +17,7 @@ const SHELL = [
     '/js/player-controls.js',
     '/js/i18n.js',
     '/js/titles.js',
+    '/js/tv-cast.js',
     '/icon-192.png',
     '/manifest.webmanifest'
 ];

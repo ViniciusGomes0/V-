@@ -333,3 +333,25 @@ body { padding-bottom: env(safe-area-inset-bottom); }
     .pc-select .pc-label { display: none; }
     .pc-select select { max-width: 92px; }
 }
+
+/* ---------- enviar para smart TV (DLNA) ---------- */
+.tv-panel {
+    position: absolute; right: 20px; bottom: 96px; z-index: 4; width: min(360px, calc(100% - 40px));
+    padding: 16px 18px; border-radius: 14px; background: rgba(23, 20, 31, .97);
+    border: 1px solid var(--line); box-shadow: 0 16px 40px rgba(0, 0, 0, .55);
+}
+.tv-panel[hidden] { display: none; }
+.tv-panel h3 { font-size: 16px; margin-bottom: 6px; }
+.tv-panel p { margin: 6px 0; }
+.tv-state { font-weight: 600; }
+.tv-warn { color: #ffb85c; }
+.tv-list { list-style: none; margin: 10px 0; padding: 0; display: grid; gap: 6px; }
+.tv-device {
+    width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left;
+    padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg-3); color: var(--text); cursor: pointer;
+}
+.tv-device:hover { border-color: var(--accent); }
+.tv-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.tv-spin { width: 28px; height: 28px; border-width: 3px; opacity: 1; margin: 10px 0; }
+.player.is-on-tv [data-pc="tv"] { color: var(--accent-2); }
+.player.idle .tv-panel { opacity: 1; pointer-events: auto; }

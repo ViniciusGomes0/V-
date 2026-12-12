@@ -502,6 +502,7 @@ function showInstallHelp(kind) {
     try {
         info = await (await fetch('/app-info.json', { cache: 'no-store' })).json();
     } catch { /* servidor sem essa rota */ }
+    if (info?.dlna) document.body.classList.add('has-dlna'); // servidor local pode enviar para TV
     if (info?.desktop) {
         document.body.classList.add('is-desktop');
         const beat = () => fetch('/heartbeat', { cache: 'no-store' }).catch(() => {});

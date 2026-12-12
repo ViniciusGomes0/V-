@@ -4,6 +4,7 @@
 import { fetchResource, resourceUrl, supports, streamKind } from './addons.js';
 import { esc, safeUrl, formatTime } from './util.js';
 import { controlsMarkup, setupControls } from './player-controls.js';
+import { setupTvCast } from './tv-cast.js';
 import { t, lang as uiLang } from './i18n.js';
 import { displayName } from './titles.js';
 
@@ -168,6 +169,8 @@ export function mountPlayer(root, payload, store) {
     subsPicker = playerEl.querySelector('.subs-picker');
     subsSelect = playerEl.querySelector('#subs');
     cleanups.push(setupControls({ player: playerEl, video, flash, onBack: () => { location.hash = backHref; } }));
+    // App do Windows: enviar para smart TV por DLNA (o servidor local converte o vídeo).
+    cleanups.push(setupTvCast({ player: playerEl, video, getUrl: () => mediaUrl, title: displayName(preview.id, preview.name), flash }));
     let hls = null;
     let triedTranscode = false;
     let mediaUrl = null;

@@ -1,0 +1,119 @@
+// Enviar o filme para uma smart TV (Samsung, LG...) por DLNA. Só existe no app do
+// Windows: quem acha a TV, converte o vídeo e manda é o servidor local (server.js).
+// Aqui fica o painel: procurar TVs, enviar e controlar (pausar, continuar, parar).
+
+import { esc } from './util.js';
+import { t } from './i18n.js';
+
+const post = (path, body) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+
+/**
+ * player: elemento .player; video: <video>; getUrl(): URL do stream que está tocando;
+ * title: nome do filme; flash(texto): aviso rápido no player.
+ */
+export function setupTvCast({ player, video, getUrl, title, flash }) {
+    if (!document.body.classList.contains('has-dlna')) return () => {};
+    const btn = player.querySelector('[data-pc="tv"]');
+    btn.hidden = false;
+
+    const panel = document.createElement('div');
+    panel.className = 'tv-panel';
+    panel.hidden = true;
+    player.appendChild(panel);
+
+    let poll = null;
+    let devices = [];
+
+    function render(html) { panel.innerHTML = html; }
+    function close() { panel.hidden = true; }
+
+    async function search() {
+        panel.hidden = false;
+        render(`<h3>${esc(t('tv.title'))}</h3><p class="muted small">${esc(t('tv.searching'))}</p><div class="pc-spinner tv-spin"></div>`);
+        try {
+            const resp = await fetch('/tv/devices', { cache: 'no-store' });
+            devices = await resp.json();
+            if (!resp.ok) throw new Error(devices.err);
+        } catch (e) {
+            render(`<h3>${esc(t('tv.title'))}</h3><p class="muted small">${esc(t('tv.error', { e: e.message }))}</p><div class="tv-actions"><button class="btn small" data-tv="search">${esc(t('tv.searchAgain'))}</button><button class="btn ghost small" data-tv="close">${esc(t('tv.close'))}</button></div>`);
+            return;
+        }
+        if (!devices.length) {
+            render(`<h3>${esc(t('tv.title'))}</h3><p class="small">${esc(t('tv.none'))}</p><p class="muted small">${esc(t('tv.noneHelp'))}</p><div class="tv-actions"><button class="btn small" data-tv="search">${esc(t('tv.searchAgain'))}</button><button class="btn ghost small" data-tv="close">${esc(t('tv.close'))}</button></div>`);
+            return;
+        }
+        render(`<h3>${esc(t('tv.title'))}</h3><p class="muted small">${esc(t('tv.pick'))}</p>
+            <ul class="tv-list">${devices.map((d) => `<li><button class="tv-device" data-tv="send" data-id="${esc(d.id)}"><strong>${esc(d.name)}</strong><span class="muted small">${esc(d.model || '')}</span></button></li>`).join('')}</ul>
+            <div class="tv-actions"><button class="btn ghost small" data-tv="search">${esc(t('tv.searchAgain'))}</button><button class="btn ghost small" data-tv="close">${esc(t('tv.close'))}</button></div>`);
+    }
+
+    async function send(id) {
+        const url = getUrl();
+        if (!url) { flash(t('tv.noStream')); return; }
+        video.pause();
+        await post('/tv/play', { deviceId: id, url, start: video.currentTime || 0, title });
+        startPolling();
+    }
+
+    function startPolling() {
+        clearInterval(poll);
+        const tick = async () => {
+            let s;
+            try { s = await (await fetch('/tv/status', { cache: 'no-store' })).json(); } catch { return; }
+            const ses = s.session;
+            if (!ses) { clearInterval(poll); player.classList.remove('is-on-tv'); return; }
+            player.classList.add('is-on-tv');
+            let line;
+            if (s.ffmpeg.status === 'downloading') line = t('tv.downloading', { p: s.ffmpeg.progress });
+            else if (ses.state === 'preparing') line = t('tv.preparing');
+            else if (ses.state === 'error') line = t('tv.error', { e: ses.error });
+            else line = t(ses.state === 'paused' ? 'tv.paused' : 'tv.playing', { tv: ses.device });
+            const modeLine = ses.mode === 'transcode' ? t('tv.modeTranscode') : ses.mode === 'copy' ? t('tv.modeCopy') : '';
+            const warn = ses.error && ses.state !== 'error' ? `<p class="small tv-warn">${esc(ses.error)}</p>` : '';
+            panel.hidden = false;
+            render(`<h3>${esc(t('tv.title'))}</h3>
+                <p class="tv-state">${esc(line)}</p>
+                ${modeLine ? `<p class="muted small">${esc(modeLine)}</p>` : ''}${warn}
+                <p class="muted small">${esc(t('tv.firewall'))}</p>
+                <div class="tv-actions">
+                    ${ses.state === 'playing' ? `<button class="btn small" data-tv="pause">${esc(t('tv.pause'))}</button>` : ''}
+                    ${ses.state === 'paused' ? `<button class="btn small" data-tv="resume">${esc(t('tv.resume'))}</button>` : ''}
+                    <button class="btn ghost small" data-tv="stop">${esc(t('tv.stop'))}</button>
+                    <button class="btn ghost small" data-tv="hide">${esc(t('tv.hide'))}</button>
+                </div>`);
+        };
+        tick();
+        poll = setInterval(tick, 2000);
+    }
+
+    const onPanelClick = async (e) => {
+        const el = e.target.closest('[data-tv]');
+        if (!el) return;
+        e.stopPropagation();
+        const action = el.dataset.tv;
+        if (action === 'search') search();
+        if (action === 'close' || action === 'hide') close();
+        if (action === 'send') send(el.dataset.id);
+        if (action === 'pause') await post('/tv/pause');
+        if (action === 'resume') await post('/tv/resume');
+        if (action === 'stop') {
+            await post('/tv/stop');
+            clearInterval(poll);
+            player.classList.remove('is-on-tv');
+            close();
+            flash(t('tv.stopped'));
+        }
+    };
+    panel.addEventListener('click', onPanelClick);
+    const onBtn = () => (player.classList.contains('is-on-tv') ? startPolling() : search());
+    btn.addEventListener('click', onBtn);
+
+    // Se já havia algo tocando na TV (ex.: voltou para esta tela), mostra o controle.
+    fetch('/tv/status', { cache: 'no-store' }).then((r) => r.json()).then((s) => { if (s.session) startPolling(); }).catch(() => {});
+
+    return () => {
+        clearInterval(poll);
+        btn.removeEventListener('click', onBtn);
+        panel.remove();
+    };
+}
