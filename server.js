@@ -15,7 +15,7 @@ const path = require('path');
 const os = require('os');
 const { spawn, execFileSync } = require('child_process');
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.0.1';
 const ADDON_PREFIX = '/addon';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DIST_EXE = path.join(__dirname, 'dist', 'VPlus.exe');
@@ -126,6 +126,7 @@ function serveDownload(res) {
 }
 
 let lastHeartbeat = Date.now();
+let byeAt = 0;
 
 // Rotas de atualização só aceitam chamadas da própria janela do app (sem Origin de outro site).
 function sameOriginOnly(req) {
@@ -155,6 +156,11 @@ function createServer() {
         }
         if (urlPath === '/heartbeat') {
             lastHeartbeat = Date.now();
+            res.writeHead(204);
+            return res.end();
+        }
+        if (urlPath === '/bye' && req.method === 'POST') {
+            byeAt = Date.now();
             res.writeHead(204);
             return res.end();
         }
@@ -539,7 +545,7 @@ function restartIntoNewExe() {
         log('app atualizado para', updates.app.version, '— reiniciando');
         const args = ['--after-update', ...process.argv.filter((a) => a === '--no-window')];
         spawn(INSTALLED_EXE, args, { detached: true, stdio: 'ignore', cwd: INSTALL_DIR, env: process.env }).unref();
-        if (appWindow) appWindow.kill();
+        // A janela continua aberta: a página espera a versão nova subir e recarrega sozinha.
         process.exit(0);
     } catch (e) {
         log('falha ao trocar o executável:', e.message);
@@ -584,16 +590,28 @@ async function runDesktop() {
     }
     log('servidor em', port, '| site:', activeWeb ? activeWeb.commit.slice(0, 7) : 'embutido', '| app:', APP_VERSION);
 
-    // --no-window: só o servidor (útil para testar o .exe)
-    appWindow = process.argv.includes('--no-window') ? null : openAppWindow(`http://127.0.0.1:${port}/`);
-    if (appWindow) {
-        appWindow.on('exit', () => { log('janela fechada'); process.exit(0); });
-        appWindow.on('error', (e) => { log('erro na janela:', e.message); });
+    // Depois de uma atualização a janela antiga continua aberta e reconecta sozinha;
+    // só abre outra se nenhuma der sinal de vida em alguns segundos.
+    lastHeartbeat = 0;
+    const startedAt = Date.now();
+    if (process.argv.includes('--after-update')) {
+        await new Promise((r) => setTimeout(r, 12000));
     }
-    // Rede de segurança: sem janela pingando /heartbeat por 3 min, encerra.
+    // --no-window: só o servidor (útil para testar o .exe)
+    if (!process.argv.includes('--no-window') && lastHeartbeat < startedAt) {
+        appWindow = openAppWindow(`http://127.0.0.1:${port}/`);
+        // Não dá para usar a saída desse processo como "janela fechada": o Edge/Chrome
+        // costuma repassar a janela para outro processo dele e sair na hora.
+        appWindow?.on('error', (e) => { log('erro na janela:', e.message); });
+    }
+    if (lastHeartbeat < startedAt) lastHeartbeat = Date.now(); // prazo para a janela carregar
+    // Encerra quando a janela fecha: a página avisa em /bye ao sair (se ela não voltar a
+    // dar sinal em 10 s, não foi só um recarregamento) ou para de mandar /heartbeat por 3 min.
     setInterval(() => {
-        if (Date.now() - lastHeartbeat > IDLE_EXIT_MS) { log('sem atividade, encerrando'); process.exit(0); }
-    }, 30 * 1000);
+        const now = Date.now();
+        if (byeAt && lastHeartbeat < byeAt && now - byeAt > 10 * 1000) { log('janela fechada, encerrando'); process.exit(0); }
+        if (now - lastHeartbeat > IDLE_EXIT_MS) { log('sem atividade, encerrando'); process.exit(0); }
+    }, 5 * 1000);
 
     setTimeout(checkForUpdates, FIRST_CHECK_DELAY_MS);
     setInterval(checkForUpdates, CHECK_INTERVAL_MS);

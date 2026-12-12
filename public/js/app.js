@@ -498,6 +498,8 @@ function showInstallHelp(kind) {
         const beat = () => fetch('/heartbeat', { cache: 'no-store' }).catch(() => {});
         beat();
         setInterval(beat, 20000);
+        // Avisa o app que a janela está saindo (fechada ou recarregando).
+        window.addEventListener('pagehide', () => navigator.sendBeacon('/bye'));
         watchForUpdates();
         return;
     }
@@ -564,7 +566,18 @@ function watchForUpdates() {
         try {
             const r = await (await fetch('/update/apply', { method: 'POST' })).json();
             if (r.action === 'reload') location.reload();
-            // "restart": o processo troca o .exe, fecha esta janela e abre a nova versão.
+            if (r.action === 'restart') {
+                // O processo troca o .exe e reabre; esta janela espera a versão nova responder.
+                await new Promise((res) => setTimeout(res, 2500));
+                for (let i = 0; i < 60; i++) {
+                    try {
+                        const info = await (await fetch('/app-info.json', { cache: 'no-store' })).json();
+                        if (info.desktop) return location.reload();
+                    } catch { /* ainda reiniciando */ }
+                    await new Promise((res) => setTimeout(res, 1000));
+                }
+                toast('O V+ não voltou sozinho. Abra pelo atalho.');
+            }
         } catch {
             button.disabled = false;
             button.textContent = 'Reiniciar para atualizar';
