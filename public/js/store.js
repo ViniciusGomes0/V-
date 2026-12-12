@@ -41,13 +41,16 @@ const initialState = () => ({
 let reqCounter = 0;
 const nextReq = () => ++reqCounter;
 
+// Nomes dos catálogos do Cinemeta em português.
+const CATALOG_TITLES = { Popular: 'Populares', New: 'Lançamentos', Featured: 'Destaques' };
+
 function catalogRows(pairs, extra) {
-    return pairs.map(({ addon, catalog }) => ({
-        key: `${addon.transportUrl}|${catalog.type}|${catalog.id}`,
+    return pairs.map(({ addon, catalog, extra: own = {} }) => ({
+        key: `${addon.transportUrl}|${catalog.type}|${catalog.id}|${Object.values(own).join(',')}`,
         addon,
         catalog,
-        extra,
-        title: catalog.name || catalog.id,
+        extra: { ...own, ...extra },
+        title: [CATALOG_TITLES[catalog.name] || catalog.name || catalog.id, ...Object.values(own)].join(' '),
         status: 'loading',
         metas: []
     }));

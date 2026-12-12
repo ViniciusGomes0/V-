@@ -91,12 +91,28 @@ export function hasResource(manifest, resource) {
 
 const extras = (catalog) => (Array.isArray(catalog.extra) ? catalog.extra : []);
 
-/** Catálogos que aparecem no Board: os que não exigem nenhum extra obrigatório. */
+/**
+ * Catálogos que aparecem no Board. Como no Stremio, um catálogo com extra obrigatório
+ * entra se esse extra tiver opções: usa a primeira (ex.: "New" do Cinemeta → ano atual).
+ * Os que exigem dados do usuário (sem opções, como lastVideosIds) ficam de fora.
+ */
 export function boardCatalogs(addons) {
     return addons.flatMap((addon) =>
-        addon.manifest.catalogs
-            .filter((c) => !extras(c).some((e) => e.isRequired) && !(c.extraRequired || []).length)
-            .map((catalog) => ({ addon, catalog }))
+        addon.manifest.catalogs.flatMap((catalog) => {
+            // Obrigatórios: formato novo (extra[].isRequired) e antigo (extraRequired: ["genre"]).
+            const names = new Set([
+                ...extras(catalog).filter((e) => e.isRequired).map((e) => e.name),
+                ...(Array.isArray(catalog.extraRequired) ? catalog.extraRequired : [])
+            ]);
+            const extra = {};
+            for (const name of names) {
+                const entry = extras(catalog).find((e) => e.name === name);
+                const options = entry?.options?.length ? entry.options : name === 'genre' && Array.isArray(catalog.genres) ? catalog.genres : [];
+                if (!options.length) return [];
+                extra[name] = options[0];
+            }
+            return [{ addon, catalog, extra }];
+        })
     );
 }
 
