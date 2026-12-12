@@ -65,7 +65,7 @@ export function setupTvCast({ player, video, getUrl, title, flash }) {
             player.classList.add('is-on-tv');
             let line;
             if (s.ffmpeg.status === 'downloading') line = t('tv.downloading', { p: s.ffmpeg.progress });
-            else if (ses.state === 'preparing') line = t('tv.preparing');
+            else if (ses.state === 'preparing') line = ses.convertedMB ? t('tv.preparingMB', { mb: ses.convertedMB }) : t('tv.preparing');
             else if (ses.state === 'error') line = t('tv.error', { e: ses.error });
             else line = t(ses.state === 'paused' ? 'tv.paused' : 'tv.playing', { tv: ses.device });
             const modeLine = ses.mode === 'transcode' ? t('tv.modeTranscode') : ses.mode === 'copy' ? t('tv.modeCopy') : '';

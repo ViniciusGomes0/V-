@@ -15,7 +15,7 @@ const path = require('path');
 const os = require('os');
 const { spawn, execFileSync } = require('child_process');
 
-const APP_VERSION = '1.1.2';
+const APP_VERSION = '1.1.3';
 const ADDON_PREFIX = '/addon';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DIST_EXE = path.join(__dirname, 'dist', 'VPlus.exe');
@@ -736,7 +736,10 @@ async function soap(controlUrl, service, action, args = {}) {
         signal: AbortSignal.timeout(8000)
     });
     const text = await resp.text();
-    if (!resp.ok) throw new Error(`${action}: TV respondeu ${resp.status} ${xmlText(text, 'errorDescription')}`.trim());
+    if (!resp.ok) {
+        const code = xmlText(text, 'errorCode');
+        throw new Error(`${action}: TV respondeu ${resp.status}${code ? ' (UPnP ' + code + ')' : ''} ${xmlText(text, 'errorDescription')}`.trim());
+    }
     return text;
 }
 
@@ -814,6 +817,7 @@ function ffmpegArgs(session) {
         ...FFMPEG_INPUT_ARGS, '-loglevel', 'error',
         ...(session.start > 1 ? ['-ss', String(Math.floor(session.start))] : []),
         '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5',
+        ...(copyVideo ? [] : ['-hwaccel', 'auto']), // placa de vídeo decodifica HEVC/4K quando puder
         '-i', session.url,
         '-map', '0:v:0', '-map', '0:a:0?', '-sn', '-dn',
         ...(copyVideo
@@ -821,6 +825,7 @@ function ffmpegArgs(session) {
             : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-maxrate', '10M', '-bufsize', '20M',
                 '-profile:v', 'high', '-level', '4.1', '-pix_fmt', 'yuv420p', '-vf', "scale='min(1920,iw)':-2"]),
         '-c:a', 'aac', '-ac', '2', '-b:a', '192k',
+        '-max_muxing_queue_size', '2048',
         '-f', 'mpegts', '-mpegts_flags', '+resend_headers', 'pipe:1'
     ];
 }
@@ -840,11 +845,91 @@ const DLNA_HEADERS = {
     Connection: 'close'
 };
 
-function stopFfmpeg() {
-    if (dlna.ffmpegProc) {
-        try { dlna.ffmpegProc.kill(); } catch { /* já saiu */ }
-        dlna.ffmpegProc = null;
+const TV_CACHE_DIR = path.join(TOOLS_DIR, '..', 'tvcache');
+const READY_BYTES = 2 * 1024 * 1024; // chama a TV só quando já há ~2 MB prontos
+const READY_TIMEOUT_MS = 120 * 1000;
+
+function stopFfmpeg(session = dlna.session) {
+    const proc = session?.proc || dlna.ffmpegProc;
+    if (proc) {
+        try { proc.kill(); } catch { /* já saiu */ }
     }
+    dlna.ffmpegProc = null;
+    if (session) session.proc = null;
+}
+
+function cleanupSessionFile(session) {
+    if (session?.file) fs.rm(session.file, { force: true }, () => {});
+}
+
+/**
+ * Começa a converter ANTES de chamar a TV, gravando num arquivo temporário. A TV lê
+ * esse arquivo enquanto ele cresce; se ela reconectar (HEAD/GET repetidos, comum na
+ * Samsung), lê de novo desde o início sem reiniciar o ffmpeg.
+ */
+function startTranscode(session) {
+    fs.mkdirSync(TV_CACHE_DIR, { recursive: true });
+    session.file = path.join(TV_CACHE_DIR, `${session.token}.ts`);
+    session.bytes = 0;
+    session.done = false;
+    const out = fs.createWriteStream(session.file);
+    const proc = spawn(FFMPEG_EXE, ffmpegArgs(session), { windowsHide: true });
+    session.proc = proc;
+    dlna.ffmpegProc = proc;
+    let err = '';
+    proc.stderr.on('data', (d) => { if (err.length < 4000) err += d; });
+    proc.stdout.on('data', (chunk) => {
+        if (!out.write(chunk)) { proc.stdout.pause(); out.once('drain', () => proc.stdout.resume()); }
+        session.bytes += chunk.length;
+    });
+    proc.on('close', (code) => {
+        out.end(() => { session.done = true; });
+        if (session.proc === proc) session.proc = null;
+        if (code && err && !session.stopped) { session.error = err.trim().split('\n').pop(); dlnaLog('ffmpeg:', session.error); }
+        dlnaLog(`conversão terminou (${Math.round(session.bytes / 1048576)} MB)`);
+    });
+}
+
+function waitForBuffer(session) {
+    return new Promise((resolve, reject) => {
+        const t0 = Date.now();
+        const tick = () => {
+            if (session.stopped) return reject(new Error('cancelado'));
+            if (session.bytes >= READY_BYTES || (session.done && session.bytes > 0)) return resolve();
+            if (session.done) return reject(new Error(session.error || 'o conversor não gerou vídeo'));
+            if (Date.now() - t0 > READY_TIMEOUT_MS) return reject(new Error('o vídeo está demorando demais para converter neste PC'));
+            setTimeout(tick, 250);
+        };
+        tick();
+    });
+}
+
+/** Entrega o arquivo para a TV acompanhando o crescimento dele (como uma transmissão ao vivo). */
+function streamGrowingFile(session, req, res) {
+    let fd = null;
+    let offset = 0;
+    let closed = false;
+    const buf = Buffer.alloc(256 * 1024);
+    req.on('close', () => { closed = true; if (fd !== null) fs.close(fd, () => {}); });
+    const pump = () => {
+        if (closed || session.stopped) return res.end();
+        if (offset >= session.bytes) {
+            if (session.done) return res.end();
+            return setTimeout(pump, 200);
+        }
+        const len = Math.min(buf.length, session.bytes - offset);
+        fs.read(fd, buf, 0, len, offset, (err, n) => {
+            if (err || closed) return res.end();
+            offset += n;
+            if (res.write(buf.subarray(0, n))) setImmediate(pump);
+            else res.once('drain', pump);
+        });
+    };
+    fs.open(session.file, 'r', (err, opened) => {
+        if (err) { res.end(); return; }
+        fd = opened;
+        pump();
+    });
 }
 
 async function ensureMediaServer(tvIp) {
@@ -854,26 +939,15 @@ async function ensureMediaServer(tvIp) {
     if (dlna.mediaServer) dlna.mediaServer.close();
     const server = http.createServer((req, res) => {
         const s = dlna.session;
-        const ok = s && req.url === `/tv/${s.token}/video.ts` && (req.method === 'GET' || req.method === 'HEAD');
+        dlnaLog(`pedido da TV: ${req.method} ${req.url} de ${req.socket.remoteAddress} range=${req.headers.range || '-'}`);
+        const ok = s && s.file && req.url === `/tv/${s.token}/video.ts` && (req.method === 'GET' || req.method === 'HEAD');
         if (!ok || req.socket.remoteAddress?.replace('::ffff:', '') !== s.device.ip) { // só a TV escolhida
             res.writeHead(404);
             return res.end();
         }
         res.writeHead(200, DLNA_HEADERS);
         if (req.method === 'HEAD') return res.end();
-        stopFfmpeg(); // a TV às vezes reabre a conexão: um ffmpeg por vez
-        const proc = spawn(FFMPEG_EXE, ffmpegArgs(s), { windowsHide: true });
-        dlna.ffmpegProc = proc;
-        let err = '';
-        proc.stderr.on('data', (d) => { if (err.length < 4000) err += d; });
-        proc.stdout.pipe(res);
-        proc.on('close', (code) => {
-            if (dlna.ffmpegProc === proc) dlna.ffmpegProc = null;
-            if (code && err && dlna.session === s) { s.error = err.trim().split('\n').pop(); dlnaLog('ffmpeg:', s.error); }
-            res.end();
-        });
-        req.on('close', () => { if (dlna.ffmpegProc === proc) stopFfmpeg(); });
-        dlnaLog(`TV conectou (${s.mode}), a partir de ${Math.floor(s.start)}s`);
+        streamGrowingFile(s, req, res);
     });
     await new Promise((resolve, reject) => {
         server.once('error', reject);
@@ -890,14 +964,18 @@ async function dlnaPlay({ deviceId, url, start = 0, title = 'V+' }) {
     const u = new URL(url);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('só streams http(s) podem ir para a TV');
     if (dlna.session) await dlnaStop().catch(() => {});
-    const session = { device, url: u.toString(), start: Math.max(0, Number(start) || 0), title: String(title).slice(0, 120), token: crypto.randomBytes(16).toString('hex'), state: 'preparing', error: null, mode: null };
+    const session = { device, url: u.toString(), start: Math.max(0, Number(start) || 0), title: String(title).slice(0, 120), token: crypto.randomBytes(16).toString('hex'), state: 'preparing', error: null, mode: null, bytes: 0 };
     dlna.session = session;
     try {
         await ensureFfmpeg();
         const info = await probe(session.url);
         session.mode = info && info.codec === 'h264' && info.height <= 1080 && (!info.pix || info.pix === 'yuv420p') ? 'copy' : 'transcode';
-        dlnaLog('vídeo:', info ? `${info.codec} ${info.width}x${info.height}` : 'desconhecido', '→', session.mode);
+        dlnaLog('vídeo:', info ? `${info.codec} ${info.pix} ${info.width}x${info.height}` : 'desconhecido', '→', session.mode);
+        if (session.stopped) return;
+        startTranscode(session);
         await ensureMediaServer(device.ip);
+        await waitForBuffer(session);
+        dlnaLog(`buffer pronto (${Math.round(session.bytes / 1024)} KB), chamando a TV`);
         const mediaUrl = `http://${dlna.mediaHost}:${dlna.mediaServer.address().port}/tv/${session.token}/video.ts`;
         const meta = `<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="0" parentID="-1" restricted="1"><dc:title>${xmlEscape(session.title)}</dc:title><upnp:class>object.item.videoItem.movie</upnp:class><res protocolInfo="http-get:*:video/mpeg:${DLNA_HEADERS['contentFeatures.dlna.org']}">${xmlEscape(mediaUrl)}</res></item></DIDL-Lite>`;
         await soap(device.avTransport, 'AVTransport', 'Stop', { InstanceID: 0 }).catch(() => {});
@@ -906,7 +984,7 @@ async function dlnaPlay({ deviceId, url, start = 0, title = 'V+' }) {
         if (dlna.session === session) session.state = 'playing';
         dlnaLog(`enviado para ${device.name}`);
     } catch (e) {
-        if (dlna.session === session) { session.state = 'error'; session.error = e.message; }
+        if (dlna.session === session) { session.state = 'error'; session.error = e.message; stopFfmpeg(session); }
         throw e;
     }
 }
@@ -921,9 +999,16 @@ async function dlnaControl(action) {
 async function dlnaStop() {
     const s = dlna.session;
     dlna.session = null;
-    stopFfmpeg();
-    if (s) await soap(s.device.avTransport, 'AVTransport', 'Stop', { InstanceID: 0 }).catch(() => {});
+    if (s) s.stopped = true;
+    stopFfmpeg(s);
+    if (s) {
+        await soap(s.device.avTransport, 'AVTransport', 'Stop', { InstanceID: 0 }).catch(() => {});
+        setTimeout(() => cleanupSessionFile(s), 2000);
+    }
 }
+
+// Arquivos temporários de envios anteriores (app fechado no meio).
+fs.rm(TV_CACHE_DIR, { recursive: true, force: true }, () => {});
 
 async function dlnaPosition() {
     const s = dlna.session;
@@ -941,7 +1026,7 @@ async function dlnaStatus() {
     const s = dlna.session;
     return {
         ffmpeg: { status: dlna.ffmpeg.status, progress: dlna.ffmpeg.progress, error: dlna.ffmpeg.error },
-        session: s ? { device: s.device.name, state: s.state, error: s.error, mode: s.mode, position: await dlnaPosition() } : null
+        session: s ? { device: s.device.name, state: s.state, error: s.error, mode: s.mode, convertedMB: Math.round((s.bytes || 0) / 1048576), position: await dlnaPosition() } : null
     };
 }
 
