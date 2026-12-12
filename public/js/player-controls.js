@@ -8,6 +8,7 @@ const VOLUME_KEY = 'vplus.volume';
 const MUTED_KEY = 'vplus.muted';
 const IDLE_MS = 3000;
 const SKIP_S = 10;
+const DBLCLICK_WAIT_MS = 300;
 
 const ICONS = {
     play: '<path d="M8 5.14v13.72a1 1 0 0 0 1.5.86l11-6.86a1 1 0 0 0 0-1.72l-11-6.86A1 1 0 0 0 8 5.14Z"/>',
@@ -106,12 +107,25 @@ export function setupControls({ player, video, flash, onBack }) {
     on(video, 'waiting', () => player.classList.add('is-loading'));
     ['playing', 'canplay', 'seeked', 'pause'].forEach((ev) => on(video, ev, () => player.classList.remove('is-loading')));
 
-    // Clique no vídeo: play/pause. Duplo clique: tela cheia.
+    // Clique no vídeo: play/pause. Duplo clique: tela cheia (sem pausar no meio).
+    // Com os controles escondidos, o primeiro clique só faz eles aparecerem.
     let clickTimer = null;
-    on(video, 'click', () => {
-        if (matchMedia('(hover: none)').matches && player.classList.contains('idle')) { wake(); return; } // toque só mostra os controles
+    let toggledByFirstClick = false;
+    let idleAtPress = false;
+    // Fase de captura: registra se estava escondido ANTES do pointerdown acordar os controles.
+    on(player, 'pointerdown', () => { idleAtPress = player.classList.contains('idle'); }, { capture: true });
+    on(video, 'click', (e) => {
+        if (idleAtPress && e.detail < 2) { idleAtPress = false; wake(); return; }
+        if (e.detail >= 2) {
+            // segundo clique de um duplo clique: cancela a pausa pendente (ou desfaz, se já pausou)
+            clearTimeout(clickTimer);
+            if (toggledByFirstClick) toggle();
+            toggledByFirstClick = false;
+            return;
+        }
         clearTimeout(clickTimer);
-        clickTimer = setTimeout(toggle, 220);
+        toggledByFirstClick = false;
+        clickTimer = setTimeout(() => { toggledByFirstClick = true; toggle(); }, DBLCLICK_WAIT_MS);
     });
     on(video, 'dblclick', () => { clearTimeout(clickTimer); toggleFullscreen(); });
     on(center, 'click', toggle);
@@ -205,18 +219,31 @@ export function setupControls({ player, video, flash, onBack }) {
     on(document, 'fullscreenchange', syncFullscreen);
 
     // ---------- auto-esconder ----------
+    // Esconde após 3 s sem mexer o mouse, exceto: pausado, arrastando a barra, com um menu
+    // aberto ou com o mouse em cima da barra de controles / do topo.
     let idleTimer = null;
+    let overControls = false;
+    const canHide = () => !video.paused && !video.ended && !dragging && !overControls && !player.querySelector('.pc select:focus');
     function wake() {
         player.classList.remove('idle');
         clearTimeout(idleTimer);
-        idleTimer = setTimeout(() => {
-            const menuOpen = player.querySelector('.pc select:focus');
-            if (!video.paused && !video.ended && !dragging && !menuOpen) player.classList.add('idle');
+        idleTimer = setTimeout(function hide() {
+            if (canHide()) player.classList.add('idle');
+            else idleTimer = setTimeout(hide, IDLE_MS);
         }, IDLE_MS);
     }
-    on(player, 'mousemove', wake);
-    on(player, 'touchstart', wake, { passive: true });
-    on(player, 'mouseleave', () => { if (!video.paused) player.classList.add('idle'); });
+    ['pointermove', 'pointerdown', 'wheel'].forEach((ev) => on(player, ev, wake, { passive: true }));
+    for (const area of player.querySelectorAll('.pc, .player-top')) {
+        on(area, 'pointerenter', () => { overControls = true; wake(); });
+        on(area, 'pointerleave', () => { overControls = false; wake(); });
+    }
+    // Saiu da janela/área do vídeo: esconde logo (menos com um menu aberto).
+    on(player, 'mouseleave', () => {
+        overControls = false;
+        if (!video.paused && !player.querySelector('.pc select:focus')) player.classList.add('idle');
+    });
+    // Depois de escolher legenda/velocidade, devolve o foco para o atalho de teclado funcionar.
+    player.querySelectorAll('.pc select').forEach((sel) => on(sel, 'change', () => setTimeout(() => sel.blur(), 0)));
 
     // ---------- teclado ----------
     on(document, 'keydown', (e) => {
