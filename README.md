@@ -1,5 +1,7 @@
 # V+ — protótipo de cliente compatível com addons do Stremio
 
+**Site:** https://vplus-sage.vercel.app · **App para Windows:** [VPlus.exe](https://github.com/ViniciusGomes0/V-/releases/latest/download/VPlus.exe)
+
 Cliente web sem dependências que implementa o **protocolo de addons do Stremio**
 (veja `../STREMIO-ENGENHARIA-REVERSA.md`). Funciona com qualquer addon que sirva
 `/manifest.json` + `/{resource}/{type}/{id}.json` com CORS.
