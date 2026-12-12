@@ -1,9 +1,10 @@
 // V+ — telas e roteamento (o papel do stremio-web: só desenha o estado do store).
 
 import { createStore } from './store.js';
-import { streamKind, hasResource, CINEMETA_URL } from './addons.js';
+import { streamKind, hasResource, fetchResource, supports, CINEMETA_URL } from './addons.js';
 import { esc, safeUrl, encodePayload, decodePayload, patchList, formatTime } from './util.js';
 import { mountPlayer } from './player.js';
+import { playable, nextVideo, pickSimilarStream, findNextEpisode } from './episodes.js';
 import { t, lang, LANGS, setLang, applyStaticTranslations, formatDate } from './i18n.js';
 import { displayName, requestTitles, onTitles } from './titles.js';
 
@@ -129,7 +130,7 @@ function catalogRow(row, library) {
 
 function continueWatchingRow(library) {
     const items = Object.values(library)
-        .filter((i) => i.timeOffset > 0 && i.preview)
+        .filter((i) => (i.timeOffset > 0 || i.upNext) && i.preview)
         .sort((a, b) => b.mtime - a.mtime);
     if (!items.length) return '';
     return `
@@ -137,25 +138,75 @@ function continueWatchingRow(library) {
             <header class="row-head"><h2>${esc(t('continue.title'))}</h2></header>
             <div class="row-scroll">
                 ${items.map((i) => {
-                    const pct = i.duration ? Math.min(100, (i.timeOffset / i.duration) * 100) : 0;
+                    const pct = i.duration && !i.upNext ? Math.min(100, (i.timeOffset / i.duration) * 100) : 0;
                     const ep = i.season != null && i.episode != null ? t('ep.short', { s: i.season, e: i.episode }) : '';
+                    const left = i.duration && i.timeOffset ? t('continue.left', { t: formatTime(i.duration - i.timeOffset) }) : '';
+                    const sub = i.upNext ? t('continue.next', { ep }) : [ep, left].filter(Boolean).join(' · ');
+                    const via = i.lastSource?.addonName;
                     const img = safeUrl(i.preview.poster);
+                    const detailHref = href.detail(i.preview.type, i.id, i.preview.type === 'movie' ? '' : i.videoId);
                     return `
-                    <div class="card">
-                        <a href="${href.detail(i.preview.type, i.id, i.preview.type === 'movie' ? '' : i.videoId)}">
-                            <div class="poster">
-                                ${img ? `<img loading="lazy" src="${esc(img)}" alt="">` : ''}
-                                <span class="poster-fallback">${esc((i.preview.name || '?').slice(0, 1))}</span>
-                                <span class="progress"><i style="width:${pct}%"></i></span>
-                            </div>
+                    <div class="card continue-card">
+                        <button class="poster resume" data-action="resume" data-id="${esc(i.id)}" aria-label="${esc(t('continue.play'))}" title="${esc(via ? t('continue.playVia', { a: via }) : t('continue.play'))}">
+                            ${img ? `<img loading="lazy" src="${esc(img)}" alt="">` : ''}
+                            <span class="poster-fallback">${esc((i.preview.name || '?').slice(0, 1))}</span>
+                            <span class="play-overlay"><span class="play-circle"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span></span>
+                            ${i.upNext ? `<span class="badge-next">${esc(t('continue.nextBadge'))}</span>` : ''}
+                            ${pct ? `<span class="progress"><i style="width:${pct}%"></i></span>` : ''}
+                        </button>
+                        <a href="${detailHref}" class="continue-meta" title="${esc(t('continue.details'))}">
                             <div class="card-title" data-title-id="${esc(i.id)}" data-fallback="${esc(i.preview.name)}">${esc(displayName(i.id, i.preview.name))}</div>
-                            <div class="card-sub">${esc(ep || t('continue.of', { a: formatTime(i.timeOffset), b: formatTime(i.duration) }))}</div>
+                            <div class="card-sub">${esc(sub || t('continue.of', { a: formatTime(i.timeOffset), b: formatTime(i.duration) }))}</div>
+                            ${via ? `<div class="card-sub via">${esc(t('player.via', { a: via }))}</div>` : ''}
                         </a>
-                        <button class="link-btn small" data-action="dismiss-continue" data-id="${esc(i.id)}">${esc(t('common.remove'))}</button>
+                        <div class="continue-actions">
+                            <a class="link-btn small" href="${detailHref}">${esc(i.preview.type === 'movie' ? t('continue.otherSource') : t('continue.episodes'))}</a>
+                            <button class="link-btn small" data-action="dismiss-continue" data-id="${esc(i.id)}">${esc(t('common.remove'))}</button>
+                        </div>
                     </div>`;
                 }).join('')}
             </div>
         </section>`;
+}
+
+/**
+ * Play do "Continuar assistindo": toca direto na fonte que a pessoa escolheu da última vez.
+ * Se o item agora é o próximo episódio, pede as fontes desse episódio ao mesmo addon
+ * e escolhe a mais parecida com a anterior (mesmo nome/qualidade). Sem fonte salva → página do título.
+ */
+async function resumeItem(id, btn) {
+    const state = store.getState();
+    const item = state.ctx.library[id];
+    if (!item) return;
+    const detailHref = href.detail(item.preview.type, id, item.preview.type === 'movie' ? '' : item.videoId);
+    const src = item.lastSource;
+    const serverOnline = state.server.status === 'online';
+    if (!src?.stream) { location.hash = detailHref; return; }
+    const base = { preview: item.preview, videoId: item.videoId, season: item.season, episode: item.episode, videoTitle: item.videoTitle, addonName: src.addonName, transportUrl: src.transportUrl, next: item.nextVideo };
+    if (!base.next && item.preview.type !== 'movie') base.next = await findNextEpisode(store.getState(), item.preview.type, item.id, item.videoId).catch(() => undefined);
+
+    // Mesmo vídeo de onde parou: a mesma fonte.
+    if (src.videoId === item.videoId) {
+        if (!playable(streamKind(src.stream), serverOnline)) { toast(t('streams.needsServer')); location.hash = detailHref; return; }
+        location.hash = href.player({ ...base, stream: src.stream });
+        return;
+    }
+    // Próximo episódio: busca no mesmo addon.
+    const addon = state.ctx.addons.find((a) => a.transportUrl === src.transportUrl);
+    if (!addon) { toast(t('continue.addonGone', { a: src.addonName || '' })); location.hash = detailHref; return; }
+    btn?.classList.add('loading');
+    toast(t('continue.finding', { a: src.addonName }));
+    try {
+        const resp = await fetchResource(addon, 'stream', item.preview.type, item.videoId);
+        const stream = pickSimilarStream(Array.isArray(resp.streams) ? resp.streams : [], src.stream, serverOnline);
+        if (!stream) throw new Error('none');
+        location.hash = href.player({ ...base, stream });
+    } catch {
+        toast(t('continue.noStream', { a: src.addonName }));
+        location.hash = detailHref;
+    } finally {
+        btn?.classList.remove('loading');
+    }
 }
 
 function emptyAddonsHint() {
@@ -374,12 +425,6 @@ function renderEpisodes(d, libItem) {
 
 const KIND_LABEL = { url: 'HTTP', youtube: 'YouTube', torrent: 'Torrent', magnet: 'Magnet', frame: 'Embed', external: t('kind.external'), archive: t('kind.archive'), nzb: 'Usenet', unknown: '?' };
 
-function playable(kind, serverOnline) {
-    if (kind === 'url' || kind === 'youtube' || kind === 'frame' || kind === 'external') return true;
-    if (kind === 'torrent') return serverOnline;
-    return false;
-}
-
 function renderStreams(d, state) {
     if (!d.videoId) {
         return `<h2>${esc(t('streams.title'))}</h2><p class="muted small">${esc(d.meta?.videos?.length ? t('streams.pickEpisode') : t('common.loading'))}</p>`;
@@ -389,7 +434,12 @@ function renderStreams(d, state) {
     const meta = d.meta || {};
     const video = (meta.videos || []).find((v) => v.id === d.videoId);
     const preview = { id: meta.id || d.id, type: meta.type || d.type, name: meta.name || d.id, poster: meta.poster };
-    const groups = d.streams.map((g) => {
+    const nv = video && nextVideo(meta.videos, video);
+    const next = nv ? { videoId: nv.id, season: nv.season, episode: nv.episode, title: nv.name || nv.title } : undefined;
+    // Addon usado da última vez neste título vem primeiro.
+    const lastUrl = state.ctx.library[preview.id]?.lastSource?.transportUrl;
+    const ordered = lastUrl ? [...d.streams].sort((a, b) => (b.transportUrl === lastUrl) - (a.transportUrl === lastUrl)) : d.streams;
+    const groups = ordered.map((g) => {
         let body;
         if (g.status === 'loading') body = '<div class="sk-line w80"></div><div class="sk-line w60"></div>';
         else if (g.status === 'error') body = `<p class="muted small">${esc(t('streams.error', { e: g.error }))}</p>`;
@@ -398,7 +448,7 @@ function renderStreams(d, state) {
             const kind = streamKind(s);
             const ok = playable(kind, serverOnline);
             const title = s.title || s.description || '';
-            const payload = { stream: s, preview, videoId: d.videoId, season: video?.season, episode: video?.episode, addonName: g.addonName, videoTitle: video?.name || video?.title };
+            const payload = { stream: s, preview, videoId: d.videoId, season: video?.season, episode: video?.episode, addonName: g.addonName, transportUrl: g.transportUrl, videoTitle: video?.name || video?.title, next };
             const tag = ok ? 'a' : 'div';
             const attrs = ok ? `href="${href.player(payload)}"` : `title="${esc(kind === 'torrent' ? t('streams.needsServer') : t('streams.unsupported'))}"`;
             return `
@@ -408,7 +458,8 @@ function renderStreams(d, state) {
                     <span class="kind kind-${kind}">${KIND_LABEL[kind]}</span>
                 </${tag}>`;
         }).join('');
-        return `<div class="stream-group"><h3>${esc(g.addonName)}</h3>${body}</div>`;
+        const last = g.transportUrl === lastUrl ? ` <span class="last-used">${esc(t('streams.lastUsed'))}</span>` : '';
+        return `<div class="stream-group"><h3>${esc(g.addonName)}${last}</h3>${body}</div>`;
     }).join('');
     return `<h2>${esc(t('streams.title'))}${video ? ` <span class="muted">· ${esc(t('ep.tiny', { s: video.season, e: video.episode }))}</span>` : ''}</h2>${groups}`;
 }
@@ -446,6 +497,7 @@ document.addEventListener('click', (e) => {
     }
     if (action === 'reset-addons' && confirm(t('addons.confirmReset'))) store.dispatch({ type: 'ResetAddons' });
     if (action === 'dismiss-continue') store.dispatch({ type: 'DismissContinue', id: el.dataset.id });
+    if (action === 'resume' && !el.classList.contains('loading')) resumeItem(el.dataset.id, el);
 });
 
 // Imagem que não carregou (capa, logo, miniatura): some e deixa a letra de fundo aparecer.

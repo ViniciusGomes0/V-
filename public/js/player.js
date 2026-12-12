@@ -2,7 +2,8 @@
 // (direta, HLS, torrent via streaming server, YouTube) e reporta progresso.
 
 import { fetchResource, resourceUrl, supports, streamKind } from './addons.js';
-import { esc, safeUrl, formatTime } from './util.js';
+import { esc, safeUrl, formatTime, encodePayload } from './util.js';
+import { pickSimilarStream, findNextEpisode } from './episodes.js';
 import { controlsMarkup, setupControls } from './player-controls.js';
 import { setupTvCast } from './tv-cast.js';
 import { t, lang as uiLang } from './i18n.js';
@@ -111,7 +112,7 @@ function langLabel(code) {
 // --- Montagem ---
 
 export function mountPlayer(root, payload, store) {
-    const { stream, preview, videoId, season, episode, addonName, videoTitle } = payload;
+    const { stream, preview, videoId, season, episode, addonName, videoTitle, transportUrl, next } = payload;
     const state0 = store.getState();
     const serverUrl = state0.ctx.settings.serverUrl;
     const kind = streamKind(stream);
@@ -205,7 +206,65 @@ export function mountPlayer(root, payload, store) {
         showMessage(`<p>${esc(t('player.failed'))}</p><p class="muted small">${esc(error.message || error)}</p><a class="btn ghost" href="${esc(backHref)}">${esc(t('player.otherStream'))}</a>`);
     }
 
+    // ---------- recuperação de travamento ----------
+    // Hosts de vídeo HTTP costumam segurar/derrubar a conexão no meio do filme; o Chromium
+    // então fica em "waiting" para sempre. Se o tempo não andar por STALL_MS com o vídeo
+    // tocando, pula buracos no buffer ou reabre a fonte na mesma posição.
+    const STALL_MS = 8000;
+    const MAX_RECOVERIES = 6;
+    let lastTime = -1;
+    let lastMove = Date.now();
+    let recoveries = 0;
+    const stallTimer = setInterval(() => {
+        if (destroyed || !mediaUrl || video.paused || video.ended || video.seeking) return;
+        if (video.currentTime !== lastTime) {
+            lastTime = video.currentTime;
+            lastMove = Date.now();
+            if (video.readyState >= 3) recoveries = 0;
+            return;
+        }
+        if (video.readyState >= 3 || Date.now() - lastMove < STALL_MS) return;
+        lastMove = Date.now();
+        // 1) buraco pequeno no buffer: pula para o próximo trecho já baixado
+        for (let i = 0; i < video.buffered.length; i++) {
+            const start = video.buffered.start(i);
+            if (start > video.currentTime && start - video.currentTime < 2) {
+                video.currentTime = start + 0.05;
+                return;
+            }
+        }
+        if (recoveries >= MAX_RECOVERIES) {
+            flash(t('player.errNetwork'));
+            return;
+        }
+        recoveries++;
+        recoverStream();
+    }, 1000);
+    cleanups.push(() => clearInterval(stallTimer));
+
+    function recoverStream() {
+        const at = video.currentTime;
+        if (hls) {
+            // hls.js: tenta recarregar os fragmentos e, se for erro de mídia, reconstrói o buffer
+            if (recoveries % 2) hls.startLoad(at); else hls.recoverMediaError();
+            return;
+        }
+        const resume = () => {
+            if (at > 0) video.currentTime = at;
+            video.play().catch(() => {});
+        };
+        video.addEventListener('loadedmetadata', resume, { once: true });
+        video.src = video.currentSrc || mediaUrl; // nova conexão com o servidor do vídeo
+        video.load();
+    }
+
     video.addEventListener('error', () => {
+        // Erro de rede no meio do vídeo: reconecta antes de desistir.
+        if (video.error?.code === 2 && video.currentTime > 0 && recoveries < MAX_RECOVERIES && !hls) {
+            recoveries++;
+            recoverStream();
+            return;
+        }
         const code = video.error?.code;
         onFatal(new Error({ 2: t('player.errNetwork'), 3: t('player.errDecode'), 4: t('player.errFormat') }[code] || t('player.errUnknown')));
     });
@@ -217,10 +276,137 @@ export function mountPlayer(root, payload, store) {
         const now = Date.now();
         if (!force && now - lastSaved < PROGRESS_INTERVAL_MS) return;
         lastSaved = now;
-        store.dispatch({ type: 'UpdateProgress', preview, videoId, season, episode, time: video.currentTime, duration: video.duration });
+        store.dispatch({ type: 'UpdateProgress', preview, videoId, season, episode, videoTitle, next, source: { stream, addonName, transportUrl }, time: video.currentTime, duration: video.duration });
     };
     video.addEventListener('timeupdate', () => saveProgress(false));
     video.addEventListener('pause', () => saveProgress(true));
+
+    // ---------- próximo episódio ----------
+    // Nos últimos segundos aparece "Próximo episódio": clicar vai na hora; senão a barra
+    // enche e troca sozinho. A fonte é buscada antes, no mesmo addon, a mais parecida com a atual.
+    if (preview.type !== 'movie' && season != null) cleanups.push(setupUpNext());
+
+    function setupUpNext() {
+        const SHOW_BEFORE_S = 30;   // aparece quando faltam 30 s
+        const PREFETCH_BEFORE_S = 90;
+        const COUNTDOWN_MS = 10000; // barra de 10 s até trocar sozinho
+        playerEl.insertAdjacentHTML('beforeend', `
+            <div class="up-next" hidden>
+                <div class="up-next-info">
+                    <span class="up-next-label">${esc(t('next.label'))}</span>
+                    <strong class="up-next-title"></strong>
+                </div>
+                <button class="up-next-go" type="button"><i class="up-next-bar"></i><span class="up-next-text">▶ ${esc(t('next.label'))}</span></button>
+                <button class="up-next-close" type="button" aria-label="${esc(t('next.close'))}" title="${esc(t('next.close'))}">✕</button>
+            </div>`);
+        const card = playerEl.querySelector('.up-next');
+        const titleEl = card.querySelector('.up-next-title');
+        const bar = card.querySelector('.up-next-bar');
+        const goBtn = card.querySelector('.up-next-go');
+        const goText = card.querySelector('.up-next-text');
+        let target = null;    // Promise<{ next, payload|null }>
+        let shown = false;
+        let dismissed = false;
+        let going = false;
+        let elapsed = 0;
+        let lastTick = 0;
+        let noNext = false;
+
+        const resolveNext = () => (target ??= (async () => {
+            const state = store.getState();
+            const nx = next?.videoId ? next : await findNextEpisode(state, preview.type, preview.id, videoId).catch(() => undefined);
+            if (!nx) return { next: null, payload: null };
+            const serverOnline = state.server.status === 'online';
+            const addons = state.ctx.addons.filter((a) => supports(a.manifest, 'stream', preview.type, nx.videoId));
+            // mesmo addon primeiro, depois os outros
+            addons.sort((a, b) => (b.transportUrl === transportUrl) - (a.transportUrl === transportUrl));
+            let found = null;
+            for (const a of addons) {
+                const resp = await fetchResource(a, 'stream', preview.type, nx.videoId).catch(() => null);
+                const s = pickSimilarStream(Array.isArray(resp?.streams) ? resp.streams : [], stream, serverOnline);
+                if (s) { found = { stream: s, addon: a }; break; }
+            }
+            if (!found) return { next: nx, payload: null };
+            const after = await findNextEpisode(store.getState(), preview.type, preview.id, nx.videoId).catch(() => undefined);
+            return {
+                next: nx,
+                payload: {
+                    stream: found.stream, preview, videoId: nx.videoId, season: nx.season, episode: nx.episode,
+                    addonName: found.addon.manifest.name, transportUrl: found.addon.transportUrl, videoTitle: nx.title, next: after
+                }
+            };
+        })());
+
+        const label = (nx) => [t('ep.tiny', { s: nx.season, e: nx.episode }), nx.title].filter(Boolean).join(' · ');
+        if (next?.videoId) titleEl.textContent = label(next);
+
+        function show() {
+            if (shown || noNext) return;
+            shown = true;
+            elapsed = 0;
+            lastTick = performance.now();
+            bar.style.width = '0%';
+            card.hidden = false;
+            resolveNext().then((r) => {
+                if (!r.next) { noNext = true; hide(); return; } // último episódio: nada a mostrar
+                titleEl.textContent = label(r.next);
+            });
+        }
+        function hide() {
+            shown = false;
+            card.hidden = true;
+        }
+
+        async function go() {
+            if (going) return;
+            going = true;
+            goBtn.disabled = true;
+            bar.style.width = '100%';
+            goText.textContent = t('next.finding');
+            const r = await resolveNext();
+            if (destroyed) return;
+            if (r.payload) {
+                location.hash = `#/player?p=${encodePayload(r.payload)}`;
+            } else if (r.next) {
+                flash(t('next.none'));
+                location.hash = `#/detail/${encodeURIComponent(preview.type)}/${encodeURIComponent(preview.id)}/${encodeURIComponent(r.next.videoId)}`;
+            } else {
+                going = false;
+                hide();
+            }
+        }
+
+        const onTime = () => {
+            if (!video.duration || !isFinite(video.duration) || video.duration < 120) return;
+            const remaining = video.duration - video.currentTime;
+            if (remaining <= PREFETCH_BEFORE_S) resolveNext();
+            if (remaining <= SHOW_BEFORE_S) { if (!dismissed) show(); }
+            else if (shown || dismissed) { dismissed = false; hide(); } // voltou o vídeo para antes dos créditos
+        };
+        const onEnded = () => { dismissed = false; show(); };
+        video.addEventListener('timeupdate', onTime);
+        video.addEventListener('ended', onEnded);
+        goBtn.addEventListener('click', (e) => { e.stopPropagation(); go(); });
+        card.querySelector('.up-next-close').addEventListener('click', (e) => { e.stopPropagation(); dismissed = true; hide(); });
+        card.addEventListener('pointerdown', (e) => e.stopPropagation());
+
+        // barra: só anda com o vídeo tocando (ou já terminado)
+        const timer = setInterval(() => {
+            const now = performance.now();
+            const dt = now - lastTick;
+            lastTick = now;
+            if (!shown || going || (video.paused && !video.ended)) return;
+            elapsed += dt;
+            bar.style.width = `${Math.min(100, (elapsed / COUNTDOWN_MS) * 100)}%`;
+            if (elapsed >= COUNTDOWN_MS) go();
+        }, 100);
+
+        return () => {
+            clearInterval(timer);
+            video.removeEventListener('timeupdate', onTime);
+            video.removeEventListener('ended', onEnded);
+        };
+    }
 
     // Retomar de onde parou
     video.addEventListener('loadedmetadata', () => {

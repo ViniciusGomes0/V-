@@ -274,22 +274,34 @@ export function update(state, msg) {
             return { state: updateLibrary(state, preview.id, { preview, type: preview.type, inLibrary: !(prev && prev.inLibrary) }), effects: [] };
         }
         case 'UpdateProgress': {
-            const { preview, videoId, time, duration, season, episode } = msg;
+            const { preview, videoId, time, duration, season, episode, source, next } = msg;
             const watched = duration > 0 && time / duration >= WATCHED_THRESHOLD;
             const prev = state.ctx.library[preview.id] || {};
             const watchedVideos = { ...(prev.watchedVideos || {}) };
             if (watched) watchedVideos[videoId] = true;
+            // Fonte escolhida (stream + addon): o "Continuar assistindo" toca direto nela.
+            const lastSource = source ? { ...source, videoId } : prev.lastSource;
+            // Episódio terminou e há um próximo: ele vira o item do "Continuar assistindo".
+            if (watched && next?.videoId && preview.type !== 'movie') {
+                return {
+                    state: updateLibrary(state, preview.id, {
+                        preview, type: preview.type, videoId: next.videoId, season: next.season, episode: next.episode,
+                        videoTitle: next.title, timeOffset: 0, duration: 0, upNext: true, watchedVideos, lastSource, nextVideo: undefined
+                    }),
+                    effects: [], silent: true
+                };
+            }
             return {
                 state: updateLibrary(state, preview.id, {
-                    preview, type: preview.type, videoId, season, episode,
-                    timeOffset: watched ? 0 : time, duration, watchedVideos,
+                    preview, type: preview.type, videoId, season, episode, videoTitle: msg.videoTitle,
+                    timeOffset: watched ? 0 : time, duration, watchedVideos, upNext: false, lastSource, nextVideo: next,
                     watched: preview.type === 'movie' ? watched || !!prev.watched : !!prev.watched
                 }),
                 effects: [], silent: true // não re-renderiza durante o play
             };
         }
         case 'DismissContinue':
-            return { state: updateLibrary(state, msg.id, { timeOffset: 0 }), effects: [] };
+            return { state: updateLibrary(state, msg.id, { timeOffset: 0, upNext: false }), effects: [] };
 
         case 'SetServerUrl': {
             const settings = { ...state.ctx.settings, serverUrl: msg.url.trim().replace(/\/+$/, '') };

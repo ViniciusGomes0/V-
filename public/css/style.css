@@ -120,6 +120,25 @@ img { display: block; }
 .card-title { margin-top: 8px; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card-sub { font-size: 12px; color: var(--muted); }
 
+/* ---------- continuar assistindo ---------- */
+.continue-card .poster.resume { display: block; width: 100%; padding: 0; cursor: pointer; font: inherit; color: inherit; transition: transform .15s, border-color .15s; }
+.continue-card:hover .poster { transform: none; }
+.continue-card .poster.resume:hover, .continue-card .poster.resume:focus-visible { transform: translateY(-3px); border-color: var(--accent); outline: none; }
+.play-overlay { position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; background: linear-gradient(to top, rgba(0,0,0,.55), rgba(0,0,0,.05) 60%); opacity: .85; transition: opacity .15s, background .15s; }
+.play-circle { width: 54px; height: 54px; border-radius: 50%; display: grid; place-items: center; background: rgba(124, 92, 255, .85); box-shadow: 0 6px 20px rgba(0,0,0,.45); transition: transform .15s, background .15s; }
+.play-circle svg { width: 26px; height: 26px; fill: #fff; margin-left: 3px; }
+.poster.resume:hover .play-overlay, .poster.resume:focus-visible .play-overlay { opacity: 1; background: rgba(0,0,0,.35); }
+.poster.resume:hover .play-circle, .poster.resume:focus-visible .play-circle { transform: scale(1.1); background: var(--accent); }
+.poster.resume.loading .play-circle { animation: pulse 0.9s ease-in-out infinite; }
+@keyframes pulse { 50% { transform: scale(.88); opacity: .6; } }
+.badge-next { position: absolute; top: 8px; left: 8px; z-index: 3; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--accent); color: #fff; }
+.continue-meta { display: block; }
+.continue-meta:hover .card-title { color: var(--accent-2); }
+.card-sub.via { opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.continue-actions { display: flex; gap: 12px; margin-top: 2px; }
+.continue-actions a.link-btn { font-size: 13px; }
+.last-used { margin-left: 6px; font-size: 10px; letter-spacing: .04em; padding: 1px 7px; border-radius: 999px; background: var(--accent); color: #fff; vertical-align: 1px; }
+
 .skeleton .poster, .poster.skeleton, .sk-line { background: linear-gradient(90deg, var(--bg-2), var(--bg-3), var(--bg-2)); background-size: 200% 100%; animation: shimmer 1.2s infinite; border-color: transparent; }
 .sk-line { height: 14px; border-radius: 6px; margin: 10px 0; }
 .w40 { width: 40%; } .w60 { width: 60%; } .w80 { width: 80%; }
@@ -355,3 +374,31 @@ body { padding-bottom: env(safe-area-inset-bottom); }
 .tv-spin { width: 28px; height: 28px; border-width: 3px; opacity: 1; margin: 10px 0; }
 .player.is-on-tv [data-pc="tv"] { color: var(--accent-2); }
 .player.idle .tv-panel { opacity: 1; pointer-events: auto; }
+
+/* Próximo episódio (fim do episódio): botão com barra que enche e troca sozinho */
+.up-next {
+    position: absolute; right: 24px; bottom: 110px; z-index: 4;
+    display: flex; align-items: center; gap: 14px; max-width: min(460px, calc(100% - 32px));
+    padding: 14px 14px 14px 18px; border-radius: 12px;
+    background: #0e0c14e6; border: 1px solid var(--line); box-shadow: 0 10px 30px #0008;
+    animation: up-next-in .25s ease-out;
+}
+.up-next[hidden] { display: none; }
+.up-next-info { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.up-next-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+.up-next-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.up-next-go {
+    position: relative; overflow: hidden; flex-shrink: 0;
+    padding: 10px 18px; border-radius: 8px; border: 0; cursor: pointer;
+    background: #ffffff26; color: #fff; font-weight: 600; font-size: 14px;
+}
+.up-next-go:hover { background: #ffffff3d; }
+.up-next-go:disabled { cursor: progress; }
+.up-next-bar { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--accent); transition: width .1s linear; }
+.up-next-text { position: relative; }
+.up-next-close { flex-shrink: 0; width: 30px; height: 30px; border-radius: 50%; border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 14px; }
+.up-next-close:hover { background: #fff2; color: var(--text); }
+@keyframes up-next-in { from { opacity: 0; transform: translateY(10px); } }
+@media (max-width: 600px) {
+    .up-next { right: 16px; left: 16px; bottom: 96px; max-width: none; }
+}
