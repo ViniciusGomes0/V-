@@ -13,6 +13,7 @@ const SHELL = [
     '/js/addons.js',
     '/js/player.js',
     '/js/util.js',
+    '/js/board-layout.js',
     '/icon-192.png',
     '/manifest.webmanifest'
 ];

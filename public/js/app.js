@@ -118,7 +118,7 @@ function catalogRow(row, library) {
     return `
         <section class="row">
             <header class="row-head">
-                <h2>${esc(row.title)} <span class="muted">· ${esc(typeLabel)}</span></h2>
+                <h2>${esc(row.title)}${row.customTitle ? '' : ` <span class="muted">· ${esc(typeLabel)}</span>`}</h2>
                 <span class="addon-chip">${esc(row.addon.manifest.name)}</span>
             </header>
             ${body}

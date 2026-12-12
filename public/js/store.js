@@ -4,8 +4,9 @@
 
 import {
     DEFAULT_ADDON_URLS, fetchManifest, fetchResource, normalizeTransportUrl,
-    supports, boardCatalogs, searchCatalogs
+    supports, boardCatalogs, searchCatalogs, requiredExtraDefaults
 } from './addons.js';
+import { BOARD_LAYOUT, CINEMETA_ID, LEADING_ROWS } from './board-layout.js';
 
 const STORAGE = {
     addons: 'vplus.addons',
@@ -41,19 +42,41 @@ const initialState = () => ({
 let reqCounter = 0;
 const nextReq = () => ++reqCounter;
 
-// Nomes dos catálogos do Cinemeta em português.
+// Nomes dos catálogos do Cinemeta em português (quando aparecem fora do layout do Início).
 const CATALOG_TITLES = { Popular: 'Populares', New: 'Lançamentos', Featured: 'Destaques' };
 
 function catalogRows(pairs, extra) {
-    return pairs.map(({ addon, catalog, extra: own = {} }) => ({
-        key: `${addon.transportUrl}|${catalog.type}|${catalog.id}|${Object.values(own).join(',')}`,
+    return pairs.map(({ addon, catalog, extra: own = {}, title }) => ({
+        key: `${addon.transportUrl}|${catalog.type}|${catalog.id}|${Object.entries(own).map(([k, v]) => `${k}=${v}`).join(',')}`,
         addon,
         catalog,
         extra: { ...own, ...extra },
-        title: [CATALOG_TITLES[catalog.name] || catalog.name || catalog.id, ...Object.values(own)].join(' '),
+        customTitle: !!title,
+        title: title || [CATALOG_TITLES[catalog.name] || catalog.name || catalog.id, ...Object.values(own)].join(' '),
         status: 'loading',
         metas: []
     }));
+}
+
+/**
+ * Linhas do Início. Com o Cinemeta instalado, segue BOARD_LAYOUT (lançamentos, gêneros,
+ * franquias); as linhas dos outros addons entram logo depois das primeiras.
+ * Sem o Cinemeta, mostra os catálogos de todos os addons na ordem do manifest.
+ */
+function boardPairs(addons) {
+    const cinemeta = addons.find((a) => a.manifest.id === CINEMETA_ID);
+    const others = boardCatalogs(addons.filter((a) => a !== cinemeta));
+    if (!cinemeta) return others;
+    const curated = BOARD_LAYOUT.flatMap((entry) => {
+        const catalog = cinemeta.manifest.catalogs.find((c) => c.type === entry.type && c.id === entry.catalog);
+        if (!catalog) return [];
+        const defaults = requiredExtraDefaults(catalog, entry.extra);
+        if (!defaults) return [];
+        const extra = { ...defaults, ...entry.extra };
+        const title = entry.title.replace('{year}', extra.genre || '').trim();
+        return [{ addon: cinemeta, catalog, extra, title }];
+    });
+    return [...curated.slice(0, LEADING_ROWS), ...others, ...curated.slice(LEADING_ROWS)];
 }
 
 function fetchRowsEffect(scope, rows, reqId) {
@@ -158,7 +181,7 @@ export function update(state, msg) {
 
         case 'LoadBoard': {
             const reqId = nextReq();
-            const rows = catalogRows(boardCatalogs(state.ctx.addons), {});
+            const rows = catalogRows(boardPairs(state.ctx.addons), {});
             return { state: { ...state, board: { rows, reqId } }, effects: [fetchRowsEffect('board', rows, reqId)] };
         }
         case 'LoadSearch': {
