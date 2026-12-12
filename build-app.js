@@ -43,6 +43,11 @@ for (const file of walk(path.join(ROOT, 'public'))) {
     const key = path.relative(ROOT, file).split(path.sep).join('/'); // ex.: public/js/app.js
     assets[key] = file;
 }
+// Lista dos arquivos do site embutido: o atualizador compara com o GitHub para saber o que mudou.
+const fileList = Object.keys(assets).map((k) => k.slice('public/'.length));
+const fileListPath = path.join(BUILD, 'public-files.json');
+fs.writeFileSync(fileListPath, JSON.stringify(fileList));
+assets['public-files.json'] = fileListPath;
 const config = {
     main: path.join(ROOT, 'server.js'),
     output: BLOB,

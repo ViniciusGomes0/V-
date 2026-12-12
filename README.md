@@ -56,6 +56,21 @@ Cada `git push` gera um novo deploy automaticamente.
 **Para adicionar filmes ao addon de demonstração**, edite a lista em `tools/build-addon.js`, rode
 `node tools/build-addon.js` e faça commit dos arquivos gerados em `public/addon/`.
 
+## Atualização automática do app
+
+O app instalado procura atualizações no GitHub (`repo` e `branch` em `public/app-info.json`):
+15 segundos depois de abrir e depois a cada 30 minutos. Ele baixa em segundo plano e mostra o aviso
+**"Reiniciar para atualizar"**. Se a pessoa clicar em "Depois", a atualização é aplicada na próxima vez que ela abrir o app.
+
+| Você mudou… | O que fazer | O que acontece no app |
+|---|---|---|
+| O site (`public/`: telas, estilo, addon de demonstração) | só `git push` | baixa apenas os arquivos alterados, confere o hash git de cada um e recarrega a janela ao clicar no aviso |
+| O `server.js` ou o próprio app | aumente `APP_VERSION` no `server.js`, rode `node build-app.js` e crie um release `vX.Y.Z` com o `VPlus.exe` | baixa o novo `.exe`, confere tamanho e sha256, troca o executável e reabre |
+
+Requisitos: o repositório precisa ser **público**, porque o app consulta o GitHub sem login.
+A API do GitHub permite 60 consultas por hora por IP sem login, e cada verificação usa 2 ou 3.
+O site baixado fica em `%LOCALAPPDATA%\Programs\VPlus\web\`; o histórico das verificações vai para o `vplus.log`.
+
 ## App para Windows (botão "Instale nosso app")
 
 ```powershell

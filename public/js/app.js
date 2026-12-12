@@ -470,6 +470,7 @@ document.getElementById('search-form').addEventListener('submit', (e) => {
         const beat = () => fetch('/heartbeat', { cache: 'no-store' }).catch(() => {});
         beat();
         setInterval(beat, 20000);
+        watchForUpdates();
         return;
     }
     btn.hidden = false;
@@ -485,6 +486,49 @@ document.getElementById('search-form').addEventListener('submit', (e) => {
         document.getElementById('install-dialog').showModal();
     });
 })();
+
+// ---------------------------------------------------------------------------
+// App instalado: o processo baixa atualizações em segundo plano; aqui só
+// mostramos o aviso "Reinicie para atualizar" quando estiver tudo pronto.
+// ---------------------------------------------------------------------------
+function watchForUpdates() {
+    const banner = document.getElementById('update-banner');
+    const text = banner.querySelector('.update-text');
+    const button = banner.querySelector('button');
+    let dismissedFor = null;
+
+    async function poll() {
+        try {
+            const s = await (await fetch('/update/status', { cache: 'no-store' })).json();
+            const key = `${s.app?.version || ''}|${s.web?.commit || ''}`;
+            if (!s.ready || key === dismissedFor) return;
+            text.textContent = s.app ? `Nova versão do V+ (${s.app.version}) pronta.` : 'Atualização do V+ pronta.';
+            banner.dataset.key = key;
+            banner.hidden = false;
+        } catch { /* servidor reiniciando */ }
+    }
+
+    button.addEventListener('click', async () => {
+        button.disabled = true;
+        button.textContent = 'Reiniciando…';
+        try {
+            const r = await (await fetch('/update/apply', { method: 'POST' })).json();
+            if (r.action === 'reload') location.reload();
+            // "restart": o processo troca o .exe, fecha esta janela e abre a nova versão.
+        } catch {
+            button.disabled = false;
+            button.textContent = 'Reiniciar para atualizar';
+            toast('Não foi possível aplicar a atualização.');
+        }
+    });
+    banner.querySelector('.update-later').addEventListener('click', () => {
+        dismissedFor = banner.dataset.key;
+        banner.hidden = true;
+    });
+
+    poll();
+    setInterval(poll, 60 * 1000);
+}
 
 // Exposto para depuração no console (como getDebugState do core-web).
 window.vplus = { store, hasResource };

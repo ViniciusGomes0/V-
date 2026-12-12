@@ -197,6 +197,15 @@ body.is-player .topbar { display: none; }
 .player-msg .btn { margin-top: 10px; }
 .player-flash { position: absolute; left: 50%; bottom: 90px; transform: translateX(-50%); background: #000c; padding: 8px 16px; border-radius: 8px; z-index: 3; }
 
+.update-banner {
+    position: fixed; right: 20px; bottom: 20px; z-index: 60;
+    display: flex; align-items: center; gap: 14px;
+    padding: 12px 14px 12px 18px; border-radius: 12px;
+    background: var(--bg-3); border: 1px solid var(--accent);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+}
+.update-banner[hidden] { display: none; }
+.update-text { font-size: 14px; }
 .toast { position: fixed; bottom: 24px; left: 50%; transform: translate(-50%, 20px); opacity: 0; pointer-events: none; background: var(--bg-3); border: 1px solid var(--line); padding: 10px 18px; border-radius: 8px; transition: .25s; z-index: 50; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 

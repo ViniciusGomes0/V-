@@ -68,6 +68,16 @@ function serveAddon(urlPath, res) {
 }
 
 function readPublicFile(rel) {
+    // App instalado com uma versão do site baixada pelo atualizador: ela tem prioridade.
+    if (activeWeb) {
+        const file = path.join(activeWeb.dir, rel);
+        if (!file.startsWith(activeWeb.dir + path.sep)) return null;
+        try {
+            return fs.readFileSync(file);
+        } catch {
+            return null;
+        }
+    }
     if (sea) {
         try {
             return Buffer.from(sea.getAsset(`public/${rel.replace(/\\/g, '/')}`));
@@ -116,6 +126,12 @@ function serveDownload(res) {
 
 let lastHeartbeat = Date.now();
 
+// Rotas de atualização só aceitam chamadas da própria janela do app (sem Origin de outro site).
+function sameOriginOnly(req) {
+    const origin = req.headers.origin;
+    return !origin || origin === `http://${req.headers.host}`;
+}
+
 function createServer() {
     return http.createServer((req, res) => {
         const urlPath = new URL(req.url, 'http://localhost').pathname;
@@ -126,28 +142,57 @@ function createServer() {
         if (urlPath.startsWith(ADDON_PREFIX + '/')) return serveAddon(urlPath, res);
         if (urlPath === '/app-info.json') {
             // Parte da configuração vem de public/app-info.json (o mesmo arquivo que a Vercel serve).
-            let base = {};
-            try { base = JSON.parse(readPublicFile('app-info.json')); } catch { /* sem arquivo */ }
+            const base = appConfig();
             const localInstaller = !IS_DESKTOP && fs.existsSync(DIST_EXE) ? '/download/VPlus.exe' : '';
-            return sendJSON(res, 200, { ...base, version: APP_VERSION, desktop: IS_DESKTOP, installerUrl: localInstaller || base.installerUrl || '' });
+            return sendJSON(res, 200, {
+                ...base,
+                version: APP_VERSION,
+                webVersion: activeWeb ? activeWeb.commit.slice(0, 7) : 'embutida',
+                desktop: IS_DESKTOP,
+                installerUrl: localInstaller || base.installerUrl || ''
+            });
         }
         if (urlPath === '/heartbeat') {
             lastHeartbeat = Date.now();
             res.writeHead(204);
             return res.end();
         }
+        if (IS_DESKTOP && urlPath === '/update/status') return sendJSON(res, 200, publicUpdateState());
+        if (IS_DESKTOP && urlPath === '/update/apply' && req.method === 'POST') {
+            if (!sameOriginOnly(req)) return sendJSON(res, 403, { err: 'forbidden' });
+            return sendJSON(res, 200, applyUpdate());
+        }
+        if (IS_DESKTOP && urlPath === '/update/check' && req.method === 'POST') {
+            if (!sameOriginOnly(req)) return sendJSON(res, 403, { err: 'forbidden' });
+            checkForUpdates();
+            return sendJSON(res, 202, publicUpdateState());
+        }
         if (urlPath === '/download/VPlus.exe' && !IS_DESKTOP) return serveDownload(res);
         serveStatic(urlPath, res);
     });
 }
 
+function appConfig() {
+    try {
+        return JSON.parse(readPublicFile('app-info.json'));
+    } catch {
+        return {};
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Modo app (VPlus.exe)
 // ---------------------------------------------------------------------------
-const INSTALL_DIR = path.join(process.env.LOCALAPPDATA || os.homedir(), 'Programs', 'VPlus');
+const INSTALL_DIR = process.env.VPLUS_HOME || path.join(process.env.LOCALAPPDATA || os.homedir(), 'Programs', 'VPlus');
 const INSTALLED_EXE = path.join(INSTALL_DIR, 'VPlus.exe');
+const NEW_EXE = path.join(INSTALL_DIR, 'VPlus.new.exe');
+const OLD_EXE = path.join(INSTALL_DIR, 'VPlus.old.exe');
 const LOG_FILE = path.join(INSTALL_DIR, 'vplus.log');
 const IDLE_EXIT_MS = 3 * 60 * 1000;
+const RUNNING_INSTALLED = path.resolve(process.execPath).toLowerCase() === path.resolve(INSTALLED_EXE).toLowerCase();
+
+let appServer = null;
+let appWindow = null;
 
 function log(...args) {
     const line = `[${new Date().toISOString()}] ${args.join(' ')}\n`;
@@ -194,7 +239,7 @@ function findBrowser() {
     ].find((p) => fs.existsSync(p));
 }
 
-/** Abre o app numa janela própria, sem barra de endereço. Resolve quando a janela fecha. */
+/** Abre o app numa janela própria, sem barra de endereço. */
 function openAppWindow(url) {
     const browser = findBrowser();
     if (!browser) {
@@ -230,9 +275,280 @@ function listen(server, port) {
     });
 }
 
+// ---------------------------------------------------------------------------
+// Atualizador (estilo Claude Desktop): baixa em segundo plano, avisa
+// "Reinicie para atualizar" e aplica no reinício.
+//
+//  • Site: a cada commit no GitHub que mude algo em public/, baixa só os
+//    arquivos alterados, confere o hash git de cada um e guarda em web/<commit>.
+//  • App: se o último release tiver versão maior que APP_VERSION, baixa o novo
+//    VPlus.exe, confere tamanho e sha256 e troca o executável no reinício.
+//
+// O repositório vem de public/app-info.json ("repo" e "branch").
+// GITHUB_API / GITHUB_RAW podem ser trocados por variáveis de ambiente (testes).
+// ---------------------------------------------------------------------------
+const crypto = require('crypto');
+const { Readable } = require('stream');
+const { pipeline } = require('stream/promises');
+
+const GITHUB_API = process.env.VPLUS_GITHUB_API || 'https://api.github.com';
+const GITHUB_RAW = process.env.VPLUS_GITHUB_RAW || 'https://raw.githubusercontent.com';
+const WEB_DIR = path.join(INSTALL_DIR, 'web');
+const WEB_STATE = path.join(WEB_DIR, 'state.json');
+const CHECK_INTERVAL_MS = Number(process.env.VPLUS_CHECK_INTERVAL_MS) || 30 * 60 * 1000;
+const FIRST_CHECK_DELAY_MS = Number(process.env.VPLUS_FIRST_CHECK_MS) || 15 * 1000;
+const TEXT_EXT = new Set(['.html', '.js', '.css', '.json', '.svg', '.md', '.txt']);
+const SAFE_REL = /^[A-Za-z0-9._\-/]+$/;
+
+let activeWeb = null; // { commit, dir, files: { rel: blobSha } }
+const updates = { checking: false, lastCheck: null, error: null, web: null, app: null, lastSeenCommit: null };
+
+function publicUpdateState() {
+    return {
+        checking: updates.checking,
+        lastCheck: updates.lastCheck,
+        error: updates.error,
+        ready: !!(updates.web || updates.app),
+        web: updates.web ? { commit: updates.web.commit.slice(0, 7) } : null,
+        app: updates.app ? { version: updates.app.version } : null,
+        appVersion: APP_VERSION,
+        webVersion: activeWeb ? activeWeb.commit.slice(0, 7) : 'embutida'
+    };
+}
+
+/** Hash que o git usa para arquivos: sha1("blob <tamanho>\0<conteúdo>"). */
+function gitBlobSha(buf) {
+    return crypto.createHash('sha1').update(`blob ${buf.length}\0`).update(buf).digest('hex');
+}
+
+function readState() {
+    try {
+        return JSON.parse(fs.readFileSync(WEB_STATE, 'utf8'));
+    } catch {
+        return {};
+    }
+}
+
+function writeState(state) {
+    fs.mkdirSync(WEB_DIR, { recursive: true });
+    fs.writeFileSync(WEB_STATE, JSON.stringify(state, null, 2));
+}
+
+function validWebBuild(entry) {
+    if (!entry || !/^[0-9a-f]{40}$/.test(entry.commit) || !entry.files) return null;
+    const dir = path.join(WEB_DIR, entry.commit.slice(0, 12));
+    const complete = Object.keys(entry.files).every((rel) => fs.existsSync(path.join(dir, rel)));
+    return complete ? { commit: entry.commit, dir, files: entry.files } : null;
+}
+
+/** Na abertura do app: aplica a atualização pendente e carrega a versão ativa. */
+function loadWebState() {
+    const state = readState();
+    if (state.pending) {
+        const pending = validWebBuild(state.pending);
+        if (pending) {
+            state.active = state.pending;
+            log('atualização do site aplicada na abertura:', pending.commit.slice(0, 7));
+        }
+        delete state.pending;
+        writeState(state);
+    }
+    activeWeb = validWebBuild(state.active);
+    if (state.active && !activeWeb) {
+        delete state.active;
+        writeState(state);
+    }
+    cleanupWebDirs();
+}
+
+function cleanupWebDirs() {
+    const keep = new Set([activeWeb && path.basename(activeWeb.dir), updates.web && path.basename(updates.web.dir)].filter(Boolean));
+    try {
+        for (const name of fs.readdirSync(WEB_DIR)) {
+            if (name !== 'state.json' && !keep.has(name)) fs.rmSync(path.join(WEB_DIR, name), { recursive: true, force: true });
+        }
+    } catch { /* pasta ainda não existe */ }
+}
+
+/** Mapa rel → hash git dos arquivos do site em uso agora (baixado ou embutido no .exe). */
+let embeddedFilesCache = null;
+function currentWebFiles() {
+    if (activeWeb) return activeWeb.files;
+    if (!embeddedFilesCache) {
+        embeddedFilesCache = {};
+        let list = [];
+        try { list = JSON.parse(Buffer.from(sea.getAsset('public-files.json')).toString('utf8')); } catch { /* build antigo */ }
+        for (const rel of list) {
+            let buf = Buffer.from(sea.getAsset(`public/${rel}`));
+            // O git guarda texto com LF; o build no Windows pode ter CRLF.
+            if (TEXT_EXT.has(path.extname(rel))) buf = Buffer.from(buf.toString('utf8').replace(/\r\n/g, '\n'), 'utf8');
+            embeddedFilesCache[rel] = gitBlobSha(buf);
+        }
+    }
+    return embeddedFilesCache;
+}
+
+async function github(pathname, accept = 'application/vnd.github+json') {
+    const resp = await fetch(`${GITHUB_API}${pathname}`, {
+        headers: { Accept: accept, 'User-Agent': 'VPlus-App' },
+        signal: AbortSignal.timeout(20000)
+    });
+    if (!resp.ok) throw new Error(`GitHub ${pathname} → HTTP ${resp.status}`);
+    return resp;
+}
+
+async function checkWebUpdate(repo, branch) {
+    const commit = (await (await github(`/repos/${repo}/commits/${encodeURIComponent(branch)}`, 'application/vnd.github.sha')).text()).trim();
+    if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error('commit inválido');
+    if (commit === updates.lastSeenCommit || commit === activeWeb?.commit || commit === updates.web?.commit) return;
+
+    const tree = await (await github(`/repos/${repo}/git/trees/${commit}?recursive=1`)).json();
+    if (tree.truncated) throw new Error('árvore do repositório grande demais');
+    const files = {};
+    for (const entry of tree.tree || []) {
+        if (entry.type !== 'blob' || !entry.path.startsWith('public/')) continue;
+        const rel = entry.path.slice('public/'.length);
+        if (!SAFE_REL.test(rel) || rel.split('/').includes('..')) continue;
+        files[rel] = entry.sha;
+    }
+    if (!files['index.html']) throw new Error('commit sem public/index.html');
+
+    const current = currentWebFiles();
+    const same = Object.keys(files).length === Object.keys(current).length && Object.entries(files).every(([rel, sha]) => current[rel] === sha);
+    updates.lastSeenCommit = commit;
+    if (same) return; // o commit não mudou nada do site
+
+    const dir = path.join(WEB_DIR, commit.slice(0, 12));
+    fs.rmSync(dir, { recursive: true, force: true });
+    let downloaded = 0;
+    for (const [rel, sha] of Object.entries(files)) {
+        const target = path.join(dir, rel);
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        let buf = current[rel] === sha ? readPublicFile(rel) : null;
+        if (buf && TEXT_EXT.has(path.extname(rel)) && !activeWeb) buf = Buffer.from(buf.toString('utf8').replace(/\r\n/g, '\n'), 'utf8');
+        if (!buf || gitBlobSha(buf) !== sha) {
+            const url = `${GITHUB_RAW}/${repo}/${commit}/public/${rel.split('/').map(encodeURIComponent).join('/')}`;
+            const resp = await fetch(url, { headers: { 'User-Agent': 'VPlus-App' }, signal: AbortSignal.timeout(30000) });
+            if (!resp.ok) throw new Error(`download ${rel} → HTTP ${resp.status}`);
+            buf = Buffer.from(await resp.arrayBuffer());
+            if (gitBlobSha(buf) !== sha) throw new Error(`hash não confere: ${rel}`);
+            downloaded++;
+        }
+        fs.writeFileSync(target, buf);
+    }
+    const state = readState();
+    state.pending = { commit, files };
+    writeState(state);
+    updates.web = { commit, dir, files };
+    log(`atualização do site pronta: ${commit.slice(0, 7)} (${downloaded} arquivo(s) baixado(s))`);
+}
+
+function isNewerVersion(a, b) {
+    const pa = String(a).split('.').map((n) => parseInt(n, 10) || 0);
+    const pb = String(b).split('.').map((n) => parseInt(n, 10) || 0);
+    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+        if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+    }
+    return false;
+}
+
+async function checkAppUpdate(repo) {
+    if (!RUNNING_INSTALLED || updates.app) return;
+    let release;
+    try {
+        release = await (await github(`/repos/${repo}/releases/latest`)).json();
+    } catch (e) {
+        if (/HTTP 404/.test(e.message)) return; // repositório ainda sem release
+        throw e;
+    }
+    const version = String(release.tag_name || '').replace(/^v/i, '');
+    if (!isNewerVersion(version, APP_VERSION)) return;
+    const asset = (release.assets || []).find((a) => a.name === 'VPlus.exe');
+    if (!asset) return;
+
+    const tmp = path.join(INSTALL_DIR, 'VPlus.download.tmp');
+    const resp = await fetch(asset.browser_download_url, { headers: { 'User-Agent': 'VPlus-App' }, signal: AbortSignal.timeout(15 * 60 * 1000) });
+    if (!resp.ok) throw new Error(`download do app → HTTP ${resp.status}`);
+    const hash = crypto.createHash('sha256');
+    await pipeline(Readable.fromWeb(resp.body), async function* (source) {
+        for await (const chunk of source) { hash.update(chunk); yield chunk; }
+    }, fs.createWriteStream(tmp));
+    const size = fs.statSync(tmp).size;
+    const digest = hash.digest('hex');
+    const expected = typeof asset.digest === 'string' && asset.digest.startsWith('sha256:') ? asset.digest.slice(7) : null;
+    if (size !== asset.size || (expected && expected !== digest)) {
+        fs.rmSync(tmp, { force: true });
+        throw new Error('o VPlus.exe baixado não confere (tamanho/sha256)');
+    }
+    fs.rmSync(NEW_EXE, { force: true });
+    fs.renameSync(tmp, NEW_EXE);
+    updates.app = { version };
+    log(`nova versão do app pronta: ${version}`);
+}
+
+async function checkForUpdates() {
+    if (updates.checking) return;
+    const { repo, branch = 'main' } = appConfig();
+    if (!repo || !/^[\w.-]+\/[\w.-]+$/.test(repo)) return;
+    updates.checking = true;
+    updates.error = null;
+    try {
+        await checkWebUpdate(repo, branch);
+        await checkAppUpdate(repo);
+    } catch (e) {
+        updates.error = e.message;
+        log('falha ao procurar atualização:', e.message);
+    } finally {
+        updates.checking = false;
+        updates.lastCheck = new Date().toISOString();
+    }
+}
+
+/** "Reiniciar para atualizar". App novo → troca o .exe e reabre; só site → recarrega a janela. */
+function applyUpdate() {
+    if (updates.app && fs.existsSync(NEW_EXE)) {
+        setTimeout(restartIntoNewExe, 300);
+        return { action: 'restart' };
+    }
+    if (updates.web) {
+        const state = readState();
+        state.active = state.pending;
+        delete state.pending;
+        writeState(state);
+        activeWeb = { commit: updates.web.commit, dir: updates.web.dir, files: updates.web.files };
+        updates.web = null;
+        cleanupWebDirs();
+        log('atualização do site aplicada:', activeWeb.commit.slice(0, 7));
+        return { action: 'reload' };
+    }
+    return { action: 'none' };
+}
+
+function restartIntoNewExe() {
+    try {
+        appServer?.close();
+        fs.rmSync(OLD_EXE, { force: true });
+        fs.renameSync(INSTALLED_EXE, OLD_EXE); // o Windows deixa renomear um .exe em execução
+        try {
+            fs.renameSync(NEW_EXE, INSTALLED_EXE);
+        } catch (e) {
+            fs.renameSync(OLD_EXE, INSTALLED_EXE);
+            throw e;
+        }
+        log('app atualizado para', updates.app.version, '— reiniciando');
+        const args = ['--after-update', ...process.argv.filter((a) => a === '--no-window')];
+        spawn(INSTALLED_EXE, args, { detached: true, stdio: 'ignore', cwd: INSTALL_DIR, env: process.env }).unref();
+        if (appWindow) appWindow.kill();
+        process.exit(0);
+    } catch (e) {
+        log('falha ao trocar o executável:', e.message);
+        updates.error = `Falha ao atualizar o app: ${e.message}`;
+        updates.app = null;
+    }
+}
+
 async function runDesktop() {
-    const runningInstalled = path.resolve(process.execPath).toLowerCase() === path.resolve(INSTALLED_EXE).toLowerCase();
-    if (!runningInstalled && !process.argv.includes('--portable')) {
+    if (!RUNNING_INSTALLED && !process.argv.includes('--portable')) {
         try {
             install();
             spawn(INSTALLED_EXE, [], { detached: true, stdio: 'ignore', cwd: INSTALL_DIR }).unref();
@@ -243,6 +559,13 @@ async function runDesktop() {
         }
     }
 
+    if (process.argv.includes('--after-update')) {
+        await new Promise((r) => setTimeout(r, 1500)); // deixa a versão antiga terminar de fechar
+    }
+    setTimeout(() => fs.rm(OLD_EXE, { force: true }, () => {}), 5000);
+    fs.rm(path.join(INSTALL_DIR, 'VPlus.download.tmp'), { force: true }, () => {});
+    loadWebState();
+
     // Já tem um V+ aberto? Só abre outra janela para ele.
     if (await existingInstance(PORT)) {
         log('instância já em execução; abrindo janela');
@@ -250,25 +573,29 @@ async function runDesktop() {
         return setTimeout(() => process.exit(0), 3000);
     }
 
-    const server = createServer();
+    appServer = createServer();
     let port;
     try {
-        port = await listen(server, PORT);
+        port = await listen(appServer, PORT);
     } catch {
-        port = await listen(createServer(), 0); // porta ocupada por outro programa
+        appServer = createServer();
+        port = await listen(appServer, 0); // porta ocupada por outro programa
     }
-    log('servidor em', port);
+    log('servidor em', port, '| site:', activeWeb ? activeWeb.commit.slice(0, 7) : 'embutido', '| app:', APP_VERSION);
 
     // --no-window: só o servidor (útil para testar o .exe)
-    const child = process.argv.includes('--no-window') ? null : openAppWindow(`http://127.0.0.1:${port}/`);
-    if (child) {
-        child.on('exit', () => { log('janela fechada'); process.exit(0); });
-        child.on('error', (e) => { log('erro na janela:', e.message); });
+    appWindow = process.argv.includes('--no-window') ? null : openAppWindow(`http://127.0.0.1:${port}/`);
+    if (appWindow) {
+        appWindow.on('exit', () => { log('janela fechada'); process.exit(0); });
+        appWindow.on('error', (e) => { log('erro na janela:', e.message); });
     }
     // Rede de segurança: sem janela pingando /heartbeat por 3 min, encerra.
     setInterval(() => {
         if (Date.now() - lastHeartbeat > IDLE_EXIT_MS) { log('sem atividade, encerrando'); process.exit(0); }
     }, 30 * 1000);
+
+    setTimeout(checkForUpdates, FIRST_CHECK_DELAY_MS);
+    setInterval(checkForUpdates, CHECK_INTERVAL_MS);
 }
 
 if (IS_DESKTOP) {
