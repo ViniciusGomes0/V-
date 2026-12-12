@@ -187,18 +187,14 @@ body.is-player { overflow: hidden; }
 body.is-player .topbar { display: none; }
 .player { position: fixed; inset: 0; background: #000; display: flex; flex-direction: column; }
 .player-top { display: flex; align-items: center; gap: 14px; padding: 10px 18px; background: linear-gradient(#000c, #0000); position: absolute; top: 0; left: 0; right: 0; z-index: 2; transition: opacity .3s; }
-.player:not(:hover) .player-top { opacity: 0; }
 .icon-btn { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 50%; background: #fff1; font-size: 20px; }
 .icon-btn:hover { background: #fff3; }
 .player-title { display: flex; flex-direction: column; min-width: 0; }
-.subs-picker { margin-left: auto; display: flex; align-items: center; gap: 8px; }
-.subs-picker[hidden] { display: none; }
-.subs-picker select { background: #000a; border: 1px solid #fff3; border-radius: 8px; padding: 5px 8px; max-width: 260px; }
 .player-stage { flex: 1; display: grid; place-items: center; min-height: 0; }
 .player-stage video, .player-frame { width: 100%; height: 100%; border: 0; background: #000; }
 .player-msg { text-align: center; color: var(--muted); max-width: 520px; padding: 20px; }
 .player-msg .btn { margin-top: 10px; }
-.player-flash { position: absolute; left: 50%; bottom: 90px; transform: translateX(-50%); background: #000c; padding: 8px 16px; border-radius: 8px; z-index: 3; }
+.player-flash { position: absolute; left: 50%; bottom: 110px; transform: translateX(-50%); background: #000c; padding: 8px 16px; border-radius: 8px; z-index: 3; }
 
 .update-banner {
     position: fixed; right: 20px; bottom: 20px; z-index: 60;
@@ -212,10 +208,6 @@ body.is-player .topbar { display: none; }
 .toast { position: fixed; bottom: 24px; left: 50%; transform: translate(-50%, 20px); opacity: 0; pointer-events: none; background: var(--bg-3); border: 1px solid var(--line); padding: 10px 18px; border-radius: 8px; transition: .25s; z-index: 50; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 
-/* Celular: telas sensíveis ao toque não têm "hover", então o topo do player fica sempre visível. */
-@media (hover: none) {
-    .player:not(:hover) .player-top { opacity: 1; }
-}
 
 /* App instalado no iPhone (tela cheia): respeita o entalhe e a barra de gestos. */
 .topbar { padding-top: max(12px, env(safe-area-inset-top)); }
@@ -253,4 +245,82 @@ body { padding-bottom: env(safe-area-inset-bottom); }
     .streams { position: static; max-height: none; border-left: 0; border-top: 1px solid var(--line); }
     .meta-head { flex-direction: column; }
     .poster.big { width: 160px; }
+}
+
+/* ---------- controles do player ---------- */
+.player { --pc-fill: var(--accent); }
+.player.idle { cursor: none; }
+.player.idle .player-top,
+.player.idle .pc { opacity: 0; pointer-events: none; }
+.player.no-video .pc,
+.player.no-video .pc-center { display: none; }
+
+.pc {
+    position: absolute; left: 0; right: 0; bottom: 0; z-index: 2;
+    padding: 40px 20px max(12px, env(safe-area-inset-bottom));
+    background: linear-gradient(transparent, rgba(0, 0, 0, .55) 45%, rgba(0, 0, 0, .85));
+    transition: opacity .25s;
+}
+.pc-row { display: flex; align-items: center; gap: 6px; }
+.pc-spacer { flex: 1; }
+.pc-btn {
+    width: 44px; height: 44px; display: grid; place-items: center; flex: none;
+    border: 0; border-radius: 50%; background: transparent; color: #fff; cursor: pointer;
+    transition: background .15s, transform .1s;
+}
+.pc-btn:hover { background: rgba(255, 255, 255, .14); }
+.pc-btn:active { transform: scale(.92); }
+.pc-btn svg { width: 26px; height: 26px; }
+.pc-time { font-size: 14px; font-variant-numeric: tabular-nums; color: #e8e6ef; margin-left: 8px; white-space: nowrap; }
+
+/* barra de progresso */
+.pc-progress { position: relative; height: 18px; display: flex; align-items: center; margin: 0 4px 6px; }
+.pc-track { position: absolute; left: 0; right: 0; height: 4px; border-radius: 4px; background: rgba(255, 255, 255, .22); overflow: hidden; transition: height .15s; }
+.pc-progress:hover .pc-track { height: 6px; }
+.pc-buffered { position: absolute; inset: 0 auto 0 0; width: 0; background: rgba(255, 255, 255, .35); }
+.pc-played { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--pc-fill); }
+.pc-seek, .pc-vol { -webkit-appearance: none; appearance: none; background: transparent; margin: 0; cursor: pointer; }
+.pc-seek { position: relative; width: 100%; height: 18px; }
+.pc-seek::-webkit-slider-runnable-track { height: 18px; background: transparent; }
+.pc-seek::-moz-range-track { height: 18px; background: transparent; }
+.pc-seek::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: 2px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 4px rgba(124, 92, 255, .45); opacity: 0; transition: opacity .15s; }
+.pc-seek::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: #fff; opacity: 0; }
+.pc-progress:hover .pc-seek::-webkit-slider-thumb { opacity: 1; }
+.pc-progress:hover .pc-seek::-moz-range-thumb { opacity: 1; }
+.pc-tooltip { position: absolute; bottom: 22px; transform: translateX(-50%); background: rgba(0, 0, 0, .85); padding: 3px 8px; border-radius: 6px; font-size: 12px; pointer-events: none; font-variant-numeric: tabular-nums; }
+.pc-tooltip[hidden] { display: none; }
+
+/* volume */
+.pc-volume { display: flex; align-items: center; }
+.pc-vol { width: 0; height: 4px; border-radius: 4px; opacity: 0; transition: width .2s, opacity .2s; background: linear-gradient(to right, #fff var(--p, 100%), rgba(255, 255, 255, .3) var(--p, 100%)); }
+.pc-volume:hover .pc-vol, .pc-vol:focus { width: 90px; opacity: 1; margin: 0 6px; }
+.pc-vol::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; border-radius: 50%; background: #fff; }
+.pc-vol::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 50%; background: #fff; }
+
+/* legendas e velocidade */
+.pc-select { display: flex; align-items: center; gap: 4px; height: 36px; padding: 0 4px 0 10px; border-radius: 8px; color: #fff; }
+.pc-select[hidden] { display: none; }
+.pc-select:hover { background: rgba(255, 255, 255, .12); }
+.pc-label { font-size: 12px; font-weight: 700; letter-spacing: .04em; opacity: .9; }
+.pc-select select { background: transparent; border: 0; color: #fff; font-size: 13px; padding: 6px 4px; max-width: 200px; cursor: pointer; outline: none; }
+.pc-select option, .pc-select optgroup { background: #1b1824; color: #fff; }
+
+/* centro: play grande quando pausado e indicador de carregamento */
+.pc-center { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; z-index: 1; }
+.pc-big { width: 84px; height: 84px; display: grid; place-items: center; border-radius: 50%; background: rgba(0, 0, 0, .55); color: #fff; opacity: 0; transform: scale(.9); transition: opacity .2s, transform .2s; grid-area: 1 / 1; }
+.pc-big svg { width: 42px; height: 42px; margin-left: 4px; }
+.player.is-paused:not(.is-loading) .pc-big { opacity: 1; transform: scale(1); pointer-events: auto; cursor: pointer; }
+.pc-spinner { width: 54px; height: 54px; border-radius: 50%; border: 4px solid rgba(255, 255, 255, .2); border-top-color: #fff; animation: pc-spin .8s linear infinite; opacity: 0; grid-area: 1 / 1; }
+.player.is-loading .pc-spinner { opacity: 1; }
+@keyframes pc-spin { to { transform: rotate(360deg); } }
+
+@media (max-width: 600px) {
+    .pc { padding-left: 8px; padding-right: 8px; }
+    .pc-btn { width: 40px; height: 40px; }
+    .pc-btn svg { width: 22px; height: 22px; }
+    .pc-vol { display: none; }
+    .pc-time { font-size: 12px; margin-left: 2px; }
+    .pc-select { padding-left: 6px; }
+    .pc-select .pc-label { display: none; }
+    .pc-select select { max-width: 92px; }
 }

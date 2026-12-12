@@ -3,6 +3,7 @@
 
 import { fetchResource, resourceUrl, supports, streamKind } from './addons.js';
 import { esc, safeUrl, formatTime } from './util.js';
+import { controlsMarkup, setupControls } from './player-controls.js';
 
 const HLS_JS_URL = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';
 const PROGRESS_INTERVAL_MS = 5000;
@@ -114,27 +115,27 @@ export function mountPlayer(root, payload, store) {
     const subtitle = [season != null && episode != null ? `T${season} E${episode}` : '', videoTitle, addonName && `via ${addonName}`].filter(Boolean).join(' · ');
 
     root.innerHTML = `
-        <div class="player">
+        <div class="player no-video">
             <div class="player-top">
                 <a class="icon-btn" href="${esc(backHref)}" aria-label="Voltar">←</a>
                 <div class="player-title">
                     <strong>${esc(preview.name)}</strong>
                     <span class="muted small">${esc(subtitle)}</span>
                 </div>
-                <label class="subs-picker" hidden>
-                    <span class="small muted">Legendas</span>
-                    <select id="subs"><option value="">Desligadas</option></select>
-                </label>
             </div>
             <div class="player-stage" id="stage"><div class="player-msg">Preparando stream…</div></div>
         </div>`;
+    const playerEl = root.querySelector('.player');
     const stage = root.querySelector('#stage');
-    const subsPicker = root.querySelector('.subs-picker');
-    const subsSelect = root.querySelector('#subs');
+    let subsPicker = null;
+    let subsSelect = null;
     const cleanups = [];
     let destroyed = false;
 
-    const showMessage = (html) => { stage.innerHTML = `<div class="player-msg">${html}</div>`; };
+    const showMessage = (html) => {
+        playerEl.classList.add('no-video'); // esconde a barra de controles enquanto não há vídeo
+        stage.innerHTML = `<div class="player-msg">${html}</div>`;
+    };
 
     // ---------- iframes / externos ----------
     if (kind === 'youtube') {
@@ -157,9 +158,13 @@ export function mountPlayer(root, payload, store) {
 
     // ---------- vídeo HTML5 ----------
     const video = document.createElement('video');
-    video.controls = true;
     video.autoplay = true;
     video.playsInline = true; // sem crossOrigin: muitos hosts de vídeo não mandam CORS
+    // Controles próprios (play, ±10 s, progresso, volume, legendas, velocidade, tela cheia).
+    playerEl.insertAdjacentHTML('beforeend', controlsMarkup());
+    subsPicker = playerEl.querySelector('.subs-picker');
+    subsSelect = playerEl.querySelector('#subs');
+    cleanups.push(setupControls({ player: playerEl, video, flash, onBack: () => { location.hash = backHref; } }));
     let hls = null;
     let triedTranscode = false;
     let mediaUrl = null;
@@ -169,6 +174,7 @@ export function mountPlayer(root, payload, store) {
         hls = null;
         stage.innerHTML = '';
         stage.appendChild(video);
+        playerEl.classList.remove('no-video');
         if (isHlsUrl(url) && !video.canPlayType('application/vnd.apple.mpegurl')) {
             const Hls = await loadHlsJs();
             if (destroyed) return;
@@ -230,24 +236,15 @@ export function mountPlayer(root, payload, store) {
     video.addEventListener('pause', () => { if (!video.ended) sendPlayerEvent('pause'); });
     video.addEventListener('seeked', () => sendPlayerEvent(video.paused ? 'pause' : 'start'));
 
-    // Atalhos de teclado
-    const onKey = (e) => {
-        if (e.target.closest('input, select, textarea')) return;
-        if (e.key === ' ' || e.key === 'k') { e.preventDefault(); video.paused ? video.play() : video.pause(); }
-        else if (e.key === 'ArrowRight') video.currentTime += 10;
-        else if (e.key === 'ArrowLeft') video.currentTime -= 10;
-        else if (e.key === 'f') document.fullscreenElement ? document.exitFullscreen() : root.querySelector('.player').requestFullscreen();
-        else if (e.key === 'Escape' && !document.fullscreenElement) location.hash = backHref;
-    };
-    document.addEventListener('keydown', onKey);
-    cleanups.push(() => document.removeEventListener('keydown', onKey));
+    // (atalhos de teclado ficam em player-controls.js)
 
     function flash(text) {
+        playerEl.querySelectorAll('.player-flash').forEach((old) => old.remove());
         const el = document.createElement('div');
         el.className = 'player-flash';
         el.textContent = text;
-        root.querySelector('.player').appendChild(el);
-        setTimeout(() => el.remove(), 2500);
+        playerEl.appendChild(el);
+        setTimeout(() => el.remove(), 1800);
     }
 
     // ---------- legendas ----------
@@ -267,7 +264,7 @@ export function mountPlayer(root, payload, store) {
         const rank = (l) => { const i = PREFERRED_LANGS.indexOf(l); return i === -1 ? 99 : i; };
         const langs = [...byLang.keys()].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
         const selected = subsSelect.value;
-        subsSelect.innerHTML = '<option value="">Desligadas</option>' + langs.map((lang) =>
+        subsSelect.innerHTML = '<option value="">Legendas desligadas</option>' + langs.map((lang) =>
             `<optgroup label="${esc(langLabel(lang))}">${byLang.get(lang).map((s, i) =>
                 `<option value="${esc(s.url)}" data-lang="${esc(lang)}">${esc(langLabel(lang))} ${i + 1} · ${esc(s.origin)}</option>`).join('')}</optgroup>`).join('');
         subsSelect.value = selected;
