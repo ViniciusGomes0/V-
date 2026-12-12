@@ -559,16 +559,33 @@ function watchForUpdates() {
     const button = banner.querySelector('button');
     let dismissedFor = null;
 
-    async function poll() {
-        try {
-            const s = await (await fetch('/update/status', { cache: 'no-store' })).json();
+    function show(s) {
             const key = `${s.app?.version || ''}|${s.web?.commit || ''}`;
             if (!s.ready || key === dismissedFor) return;
             text.textContent = s.app ? t('update.appReady', { v: s.app.version }) : t('update.ready');
             banner.dataset.key = key;
             banner.hidden = false;
+    }
+
+    async function poll() {
+        try {
+            show(await (await fetch('/update/status', { cache: 'no-store' })).json());
         } catch { /* servidor reiniciando */ }
     }
+
+    // Aviso na hora: o app empurra o estado assim que uma atualização fica pronta.
+    if ('EventSource' in window) {
+        const events = new EventSource('/update/events');
+        events.onmessage = (e) => { try { show(JSON.parse(e.data)); } catch { /* mensagem incompleta */ } };
+    }
+    // Ao voltar para a janela, pede para o app procurar novidades (ele limita a cada 2 min).
+    const recheck = () => {
+        if (document.visibilityState !== 'visible') return;
+        fetch('/update/check', { method: 'POST' }).catch(() => {});
+        poll();
+    };
+    window.addEventListener('focus', recheck);
+    document.addEventListener('visibilitychange', recheck);
 
     button.addEventListener('click', async () => {
         button.disabled = true;

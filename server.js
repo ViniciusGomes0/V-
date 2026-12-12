@@ -15,7 +15,7 @@ const path = require('path');
 const os = require('os');
 const { spawn, execFileSync } = require('child_process');
 
-const APP_VERSION = '1.1.1';
+const APP_VERSION = '1.1.2';
 const ADDON_PREFIX = '/addon';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DIST_EXE = path.join(__dirname, 'dist', 'VPlus.exe');
@@ -219,9 +219,19 @@ function handleRequest(req, res) {
             if (!sameOriginOnly(req)) return sendJSON(res, 403, { err: 'forbidden' });
             return sendJSON(res, 200, applyUpdate());
         }
+        if (IS_DESKTOP && urlPath === '/update/events') {
+            // Server-Sent Events: a janela fica conectada e o aviso chega no mesmo instante.
+            if (!sameOriginOnly(req)) return sendJSON(res, 403, { err: 'forbidden' });
+            res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
+            res.write(`retry: 3000\ndata: ${JSON.stringify(publicUpdateState())}\n\n`);
+            updateListeners.add(res);
+            req.on('close', () => updateListeners.delete(res));
+            return;
+        }
         if (IS_DESKTOP && urlPath === '/update/check' && req.method === 'POST') {
             if (!sameOriginOnly(req)) return sendJSON(res, 403, { err: 'forbidden' });
-            checkForUpdates();
+            const last = updates.lastCheck ? Date.parse(updates.lastCheck) : 0;
+            if (Date.now() - last > MIN_CHECK_GAP_MS) checkForUpdates();
             return sendJSON(res, 202, publicUpdateState());
         }
         if (urlPath === '/download/VPlus.exe' && !IS_DESKTOP) return serveDownload(res);
@@ -351,7 +361,16 @@ const GITHUB_API = process.env.VPLUS_GITHUB_API || 'https://api.github.com';
 const GITHUB_RAW = process.env.VPLUS_GITHUB_RAW || 'https://raw.githubusercontent.com';
 const WEB_DIR = path.join(INSTALL_DIR, 'web');
 const WEB_STATE = path.join(WEB_DIR, 'state.json');
-const CHECK_INTERVAL_MS = Number(process.env.VPLUS_CHECK_INTERVAL_MS) || 30 * 60 * 1000;
+const CHECK_INTERVAL_MS = Number(process.env.VPLUS_CHECK_INTERVAL_MS) || 10 * 60 * 1000;
+const MIN_CHECK_GAP_MS = 2 * 60 * 1000; // pedidos da janela (ao voltar para ela) no máximo a cada 2 min
+
+// Janelas abertas ouvindo /update/events: recebem o estado na hora em que muda.
+const updateListeners = new Set();
+function notifyUpdate() {
+    const data = `data: ${JSON.stringify(publicUpdateState())}\n\n`;
+    for (const res of updateListeners) { try { res.write(data); } catch { updateListeners.delete(res); } }
+}
+setInterval(() => { for (const res of updateListeners) { try { res.write(': ping\n\n'); } catch { updateListeners.delete(res); } } }, 25000).unref();
 const FIRST_CHECK_DELAY_MS = Number(process.env.VPLUS_FIRST_CHECK_MS) || 15 * 1000;
 const TEXT_EXT = new Set(['.html', '.js', '.css', '.json', '.svg', '.md', '.txt']);
 const SAFE_REL = /^[A-Za-z0-9._\-/]+$/;
@@ -496,6 +515,7 @@ async function checkWebUpdate(repo, branch) {
     state.pending = { commit, files };
     writeState(state);
     updates.web = { commit, dir, files };
+    notifyUpdate();
     log(`atualização do site pronta: ${commit.slice(0, 7)} (${downloaded} arquivo(s) baixado(s))`);
 }
 
@@ -539,6 +559,7 @@ async function checkAppUpdate(repo) {
     fs.rmSync(NEW_EXE, { force: true });
     fs.renameSync(tmp, NEW_EXE);
     updates.app = { version };
+    notifyUpdate();
     log(`nova versão do app pronta: ${version}`);
 }
 
@@ -557,6 +578,7 @@ async function checkForUpdates() {
     } finally {
         updates.checking = false;
         updates.lastCheck = new Date().toISOString();
+        notifyUpdate();
     }
 }
 
