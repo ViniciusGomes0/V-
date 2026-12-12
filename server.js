@@ -15,7 +15,7 @@ const path = require('path');
 const os = require('os');
 const { spawn, execFileSync } = require('child_process');
 
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.1.1';
 const ADDON_PREFIX = '/addon';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DIST_EXE = path.join(__dirname, 'dist', 'VPlus.exe');
@@ -776,8 +776,11 @@ function probe(url) {
         const timer = setTimeout(() => p.kill(), 20000);
         p.on('close', () => {
             clearTimeout(timer);
-            const v = /Stream #\S+.*?Video: (\w+)[^\n]*?(yuv\w+)?[^\n]*?, (\d+)x(\d+)/.exec(err);
-            resolve(v ? { codec: v[1], pix: v[2] || '', width: Number(v[3]), height: Number(v[4]) } : null);
+            const line = (/Stream #[^\n]*Video: [^\n]*/.exec(err) || [''])[0];
+            const codec = /Video: (\w+)/.exec(line)?.[1];
+            const size = /, (\d{2,5})x(\d{2,5})/.exec(line);
+            const pix = /\b(yuv[0-9a-z]+|nv12|p010le)\b/.exec(line)?.[1] || '';
+            resolve(codec && size ? { codec, pix, width: Number(size[1]), height: Number(size[2]) } : null);
         });
         p.on('error', () => { clearTimeout(timer); resolve(null); });
     });
