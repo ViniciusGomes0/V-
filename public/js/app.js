@@ -174,35 +174,56 @@ function continueWatchingRow(library) {
  * Se o item agora é o próximo episódio, pede as fontes desse episódio ao mesmo addon
  * e escolhe a mais parecida com a anterior (mesmo nome/qualidade). Sem fonte salva → página do título.
  */
+/**
+ * Acha uma fonte tocável para o vídeo: primeiro no addon preferido (a parecida com a anterior),
+ * depois nos outros addons instalados, na ordem de instalação.
+ */
+async function findStream(type, videoId, preferredUrl, prevStream, serverOnline) {
+    const sources = store.getState().ctx.addons.filter((a) => supports(a.manifest, 'stream', type, videoId));
+    sources.sort((a, b) => (b.transportUrl === preferredUrl) - (a.transportUrl === preferredUrl));
+    const results = sources.map((a) => fetchResource(a, 'stream', type, videoId)
+        .then((r) => (Array.isArray(r.streams) ? r.streams : []))
+        .catch(() => []));
+    for (let i = 0; i < sources.length; i++) {
+        const streams = await results[i];
+        const stream = prevStream && sources[i].transportUrl === preferredUrl
+            ? pickSimilarStream(streams, prevStream, serverOnline)
+            : streams.find((s) => playable(streamKind(s), serverOnline));
+        if (stream) return { stream, addon: sources[i] };
+    }
+    return null;
+}
+
 async function resumeItem(id, btn) {
     const state = store.getState();
     const item = state.ctx.library[id];
     if (!item) return;
-    const detailHref = href.detail(item.preview.type, id, item.preview.type === 'movie' ? '' : item.videoId);
+    const type = item.preview.type;
+    const videoId = item.videoId || id;
+    const detailHref = href.detail(type, id, type === 'movie' ? '' : videoId);
     const src = item.lastSource;
     const serverOnline = state.server.status === 'online';
-    if (!src?.stream) { location.hash = detailHref; return; }
-    const base = { preview: item.preview, videoId: item.videoId, season: item.season, episode: item.episode, videoTitle: item.videoTitle, addonName: src.addonName, transportUrl: src.transportUrl, next: item.nextVideo };
-    if (!base.next && item.preview.type !== 'movie') base.next = await findNextEpisode(store.getState(), item.preview.type, item.id, item.videoId).catch(() => undefined);
+    const base = { preview: item.preview, videoId, season: item.season, episode: item.episode, videoTitle: item.videoTitle, next: item.nextVideo };
 
-    // Mesmo vídeo de onde parou: a mesma fonte.
-    if (src.videoId === item.videoId) {
-        if (!playable(streamKind(src.stream), serverOnline)) { toast(t('streams.needsServer')); location.hash = detailHref; return; }
-        location.hash = href.player({ ...base, stream: src.stream });
+    // Mesmo vídeo de onde parou, com a fonte salva: toca direto.
+    if (src?.stream && src.videoId === videoId && playable(streamKind(src.stream), serverOnline)) {
+        if (type !== 'movie' && !base.next) base.next = await findNext(item).catch(() => undefined);
+        location.hash = href.player({ ...base, stream: src.stream, addonName: src.addonName, transportUrl: src.transportUrl });
         return;
     }
-    // Próximo episódio: busca no mesmo addon.
-    const addon = state.ctx.addons.find((a) => a.transportUrl === src.transportUrl);
-    if (!addon) { toast(t('continue.addonGone', { a: src.addonName || '' })); location.hash = detailHref; return; }
+    // Próximo episódio, fonte de torrent sem servidor ou item antigo sem fonte salva:
+    // procura no addon de antes e, se não tiver, nos outros.
     btn?.classList.add('loading');
-    toast(t('continue.finding', { a: src.addonName }));
+    toast(src?.addonName ? t('continue.finding', { a: src.addonName }) : t('continue.findingAny'));
     try {
-        const resp = await fetchResource(addon, 'stream', item.preview.type, item.videoId);
-        const stream = pickSimilarStream(Array.isArray(resp.streams) ? resp.streams : [], src.stream, serverOnline);
-        if (!stream) throw new Error('none');
-        location.hash = href.player({ ...base, stream });
+        const [found, next] = await Promise.all([
+            findStream(type, videoId, src?.transportUrl, src?.videoId === videoId ? null : src?.stream, serverOnline),
+            type !== 'movie' && !base.next ? findNext(item).catch(() => undefined) : base.next
+        ]);
+        if (!found) throw new Error('none');
+        location.hash = href.player({ ...base, next, stream: found.stream, addonName: found.addon.manifest.name, transportUrl: found.addon.transportUrl });
     } catch {
-        toast(t('continue.noStream', { a: src.addonName }));
+        toast(t('continue.noStreamAny'));
         location.hash = detailHref;
     } finally {
         btn?.classList.remove('loading');
