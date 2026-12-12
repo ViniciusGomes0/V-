@@ -49,8 +49,12 @@ function inPlus(x, y) {
     return h || v;
 }
 
-/** RGBA com antialiasing por supersampling. */
-function render(size) {
+/**
+ * RGBA com antialiasing por supersampling.
+ * fullBleed: fundo ocupando o quadrado inteiro e desenho reduzido (scale), para
+ * ícones "maskable" do Android e o ícone do iPhone: o sistema recorta a forma.
+ */
+function render(size, { fullBleed = false, scale = 1 } = {}) {
     const SS = size <= 32 ? 8 : 4;
     const px = Buffer.alloc(size * size * 4);
     for (let y = 0; y < size; y++) {
@@ -58,12 +62,15 @@ function render(size) {
             let r = 0, g = 0, b = 0, a = 0;
             for (let sy = 0; sy < SS; sy++) {
                 for (let sx = 0; sx < SS; sx++) {
-                    const u = (x + (sx + 0.5) / SS) / size;
                     const v = (y + (sy + 0.5) / SS) / size;
-                    if (!inRoundedRect(u, v)) continue;
+                    const u0 = (x + (sx + 0.5) / SS) / size;
+                    // coordenadas do desenho (reduzido em volta do centro)
+                    const du = 0.5 + (u0 - 0.5) / scale;
+                    const dv = 0.5 + (v - 0.5) / scale;
+                    if (!fullBleed && !inRoundedRect(u0, v)) continue;
                     let c;
-                    if (inV(u, v)) c = V_COLOR;
-                    else if (inPlus(u, v)) c = PLUS_COLOR;
+                    if (inV(du, dv)) c = V_COLOR;
+                    else if (inPlus(du, dv)) c = PLUS_COLOR;
                     else c = BG_TOP.map((t, i) => t + (BG_BOTTOM[i] - t) * v);
                     r += c[0]; g += c[1]; b += c[2]; a += 1;
                 }
@@ -148,4 +155,7 @@ fs.writeFileSync(path.join(ROOT, 'assets', 'vplus.ico'), toIco(pngs));
 for (const size of [192, 512]) {
     fs.writeFileSync(path.join(ROOT, 'public', `icon-${size}.png`), toPng(size, render(size)));
 }
-console.log('• ícone gerado: assets/vplus.ico, public/icon-192.png, public/icon-512.png');
+// Celular: Android "maskable" (desenho dentro da zona segura de 80%) e iPhone (o iOS arredonda sozinho).
+fs.writeFileSync(path.join(ROOT, 'public', 'icon-maskable-512.png'), toPng(512, render(512, { fullBleed: true, scale: 0.78 })));
+fs.writeFileSync(path.join(ROOT, 'public', 'apple-touch-icon.png'), toPng(180, render(180, { fullBleed: true, scale: 0.9 })));
+console.log('• ícones gerados: assets/vplus.ico, public/icon-192/512.png, icon-maskable-512.png, apple-touch-icon.png');

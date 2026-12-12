@@ -456,9 +456,37 @@ document.getElementById('search-form').addEventListener('submit', (e) => {
 });
 
 // ---------------------------------------------------------------------------
-// "Instale nosso app": no site mostra o botão de download; dentro do app
-// instalado (VPlus.exe) esconde o botão e avisa o processo que a janela está viva.
+// "Instale nosso app" — escolhe o que fazer em cada aparelho:
+//   • dentro do VPlus.exe ou do app já instalado no celular: botão some
+//   • Windows (navegador): baixa o VPlus.exe
+//   • Android/Chrome e outros: instalação nativa do PWA (beforeinstallprompt)
+//   • iPhone/iPad: instruções "Compartilhar → Adicionar à Tela de Início"
 // ---------------------------------------------------------------------------
+const ua = navigator.userAgent;
+const isIOS = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+const isAndroid = /Android/.test(ua);
+const isMobile = isIOS || isAndroid || /Mobi/.test(ua);
+const isWindowsDesktop = /Windows/.test(ua) && !isMobile;
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+
+// O Chrome dispara este evento cedo: guardamos para usar quando a pessoa clicar.
+let deferredInstall = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredInstall = e;
+});
+window.addEventListener('appinstalled', () => {
+    deferredInstall = null;
+    document.getElementById('install-app').hidden = true;
+    toast('V+ instalado! Abra pelo ícone na tela inicial.');
+});
+
+function showInstallHelp(kind) {
+    const dialog = document.getElementById('install-dialog');
+    dialog.querySelectorAll('[data-install]').forEach((s) => (s.hidden = s.dataset.install !== kind));
+    dialog.showModal();
+}
+
 (async function setupInstallButton() {
     const btn = document.getElementById('install-app');
     let info = null;
@@ -473,17 +501,39 @@ document.getElementById('search-form').addEventListener('submit', (e) => {
         watchForUpdates();
         return;
     }
+
+    // Site (e PWA): service worker para poder instalar e abrir mesmo sem internet.
+    // Não roda dentro do VPlus.exe, que tem o próprio atualizador.
+    if ('serviceWorker' in navigator && window.isSecureContext) {
+        navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
+    if (isStandalone()) return; // já está aberto como app instalado
+
     btn.hidden = false;
     // installerUrl vem de app-info.json: "/download/VPlus.exe" no servidor local ou o link do GitHub Releases.
     const installerUrl = info?.installerUrl ? safeUrl(new URL(info.installerUrl, location.href)) : '';
-    if (installerUrl) btn.href = installerUrl;
-    btn.addEventListener('click', (e) => {
-        if (!installerUrl) {
-            e.preventDefault();
-            toast('Instalador indisponível no momento.');
+    if (isWindowsDesktop && installerUrl) btn.href = installerUrl;
+    else btn.setAttribute('href', '#');
+
+    btn.addEventListener('click', async (e) => {
+        if (isWindowsDesktop) {
+            if (!installerUrl) {
+                e.preventDefault();
+                toast('Instalador indisponível no momento.');
+                return;
+            }
+            showInstallHelp('windows'); // o download segue pelo link
             return;
         }
-        document.getElementById('install-dialog').showModal();
+        e.preventDefault();
+        if (deferredInstall) {
+            deferredInstall.prompt();
+            const { outcome } = await deferredInstall.userChoice;
+            deferredInstall = null;
+            if (outcome === 'accepted') btn.hidden = true;
+            return;
+        }
+        showInstallHelp(isIOS ? 'ios' : 'android');
     });
 })();
 

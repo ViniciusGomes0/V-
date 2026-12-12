@@ -58,6 +58,21 @@ Cada `git push` gera um novo deploy automaticamente.
 **Para adicionar filmes ao addon de demonstração**, edite a lista em `tools/build-addon.js`, rode
 `node tools/build-addon.js` e faça commit dos arquivos gerados em `public/addon/`.
 
+## No celular (PWA)
+
+O site pode ser instalado como app no celular: abre em tela cheia, com o ícone do V+, e funciona sem internet com a última versão aberta.
+O botão **"Instale nosso app"** (no celular aparece como **"Instalar"**) se adapta ao aparelho:
+
+| Aparelho | O que o botão faz |
+|---|---|
+| Windows (navegador) | baixa o `VPlus.exe` |
+| Android / Chrome no computador | abre a instalação nativa do navegador; se ela não estiver disponível, mostra o caminho pelo menu ⋮ → Instalar app |
+| iPhone / iPad | mostra o passo a passo: Safari → Compartilhar → Adicionar à Tela de Início |
+| Já instalado | o botão some |
+
+Arquivos: `public/manifest.webmanifest`, `public/sw.js` (rede primeiro: cada deploy chega na hora;
+sem internet, abre a cópia guardada) e os ícones `icon-maskable-512.png` e `apple-touch-icon.png`.
+
 ## Atualização automática do app
 
 O app instalado procura atualizações no GitHub (`repo` e `branch` em `public/app-info.json`):

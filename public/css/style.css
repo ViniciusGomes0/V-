@@ -47,6 +47,9 @@ img { display: block; }
 .topbar nav a.active { color: var(--text); background: var(--bg-3); }
 .install-app { padding: 7px 14px; font-size: 14px; white-space: nowrap; }
 .install-app[hidden] { display: none; }
+.install-app .label-short { display: none; }
+.dialog [data-install][hidden] { display: none; }
+.ios-share { display: inline-block; transform: rotate(-90deg); }
 .search { margin-left: auto; }
 
 .dialog {
@@ -208,6 +211,39 @@ body.is-player .topbar { display: none; }
 .update-text { font-size: 14px; }
 .toast { position: fixed; bottom: 24px; left: 50%; transform: translate(-50%, 20px); opacity: 0; pointer-events: none; background: var(--bg-3); border: 1px solid var(--line); padding: 10px 18px; border-radius: 8px; transition: .25s; z-index: 50; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+/* Celular: telas sensíveis ao toque não têm "hover", então o topo do player fica sempre visível. */
+@media (hover: none) {
+    .player:not(:hover) .player-top { opacity: 1; }
+}
+
+/* App instalado no iPhone (tela cheia): respeita o entalhe e a barra de gestos. */
+.topbar { padding-top: max(12px, env(safe-area-inset-top)); }
+.player-top { padding-top: max(10px, env(safe-area-inset-top)); }
+body { padding-bottom: env(safe-area-inset-bottom); }
+
+@media (max-width: 600px) {
+    .topbar { gap: 8px 10px; padding-left: 14px; padding-right: 14px; }
+    .brand { font-size: 22px; }
+    .topbar nav a { padding: 6px 8px; font-size: 14px; }
+    .install-app { margin-left: auto; padding: 6px 12px; font-size: 13px; }
+    .install-app .label-long { display: none; }
+    .install-app .label-short { display: inline; }
+    .search { order: 10; width: 100%; margin-left: 0; }
+    .search input { width: 100%; }
+    .page { padding: 18px 14px 50px; }
+    .page-title { font-size: 22px; }
+    .row-head h2 { font-size: 16px; }
+    .row-scroll { grid-auto-columns: 112px; gap: 12px; }
+    .grid { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 16px 12px; }
+    .card-title { font-size: 13px; }
+    .meta-info h1 { font-size: 26px; }
+    .ep-thumb { width: 110px; }
+    .install { flex-direction: column; }
+    .addon { flex-wrap: wrap; }
+    .update-banner { left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); flex-wrap: wrap; }
+    .subs-picker span { display: none; }
+}
 
 @media (max-width: 900px) {
     .topbar { padding: 10px 16px; gap: 12px; flex-wrap: wrap; }

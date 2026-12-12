@@ -2,10 +2,17 @@
 <html lang="pt-BR">
 <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>V+</title>
+    <meta name="description" content="Catálogos, busca e player compatíveis com addons do Stremio.">
+    <meta name="theme-color" content="#0e0c14">
+    <link rel="manifest" href="manifest.webmanifest">
     <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
-    <link rel="apple-touch-icon" href="icon-192.png">
+    <link rel="apple-touch-icon" href="apple-touch-icon.png">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-title" content="V+">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -18,7 +25,7 @@
         </nav>
         <a id="install-app" class="btn install-app" href="/download/VPlus.exe" download="VPlus.exe" hidden>
             <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M12 3a1 1 0 0 1 1 1v9.59l3.3-3.3a1 1 0 1 1 1.4 1.42l-5 5a1 1 0 0 1-1.4 0l-5-5a1 1 0 1 1 1.4-1.42l3.3 3.3V4a1 1 0 0 1 1-1ZM5 19a1 1 0 0 1 1-1h12a1 1 0 1 1 0 2H6a1 1 0 0 1-1-1Z"/></svg>
-            Instale nosso app
+            <span class="label-long">Instale nosso app</span><span class="label-short">Instalar</span>
         </a>
         <form id="search-form" class="search" role="search">
             <input id="search-input" type="search" placeholder="Buscar filmes e séries" autocomplete="off">
@@ -32,12 +39,32 @@
         <button class="link-btn small update-later">Depois</button>
     </div>
     <dialog id="install-dialog" class="dialog">
-        <h2>Baixando o V+ para Windows</h2>
-        <ol>
-            <li>Abra o arquivo <strong>VPlus.exe</strong> quando o download terminar.</li>
-            <li>Se aparecer “O Windows protegeu o computador”, clique em <strong>Mais informações</strong> e depois em <strong>Executar assim mesmo</strong>. O aviso aparece porque o app não tem assinatura digital.</li>
-            <li>O V+ se instala sozinho, cria um atalho na Área de Trabalho e no Menu Iniciar e abre numa janela própria.</li>
-        </ol>
+        <section data-install="windows">
+            <h2>Baixando o V+ para Windows</h2>
+            <ol>
+                <li>Abra o arquivo <strong>VPlus.exe</strong> quando o download terminar.</li>
+                <li>Se aparecer “O Windows protegeu o computador”, clique em <strong>Mais informações</strong> e depois em <strong>Executar assim mesmo</strong>. O aviso aparece porque o app não tem assinatura digital.</li>
+                <li>O V+ se instala sozinho, cria um atalho na Área de Trabalho e no Menu Iniciar e abre numa janela própria.</li>
+            </ol>
+        </section>
+        <section data-install="ios">
+            <h2>Instalar o V+ no iPhone/iPad</h2>
+            <ol>
+                <li>Abra este site no <strong>Safari</strong>.</li>
+                <li>Toque em <strong>Compartilhar</strong> <span class="ios-share" aria-hidden="true">⎋</span> (o quadrado com a seta para cima).</li>
+                <li>Escolha <strong>Adicionar à Tela de Início</strong> e toque em <strong>Adicionar</strong>.</li>
+            </ol>
+            <p class="muted small">O V+ aparece na tela inicial com o ícone dele e abre em tela cheia, como um app.</p>
+        </section>
+        <section data-install="android">
+            <h2>Instalar o V+ no celular</h2>
+            <ol>
+                <li>Abra este site no <strong>Chrome</strong>.</li>
+                <li>Toque no menu <strong>⋮</strong> no canto superior direito.</li>
+                <li>Escolha <strong>Instalar app</strong> (ou <strong>Adicionar à tela inicial</strong>).</li>
+            </ol>
+            <p class="muted small">O V+ aparece entre os seus apps, com o ícone dele, e abre em tela cheia.</p>
+        </section>
         <form method="dialog"><button class="btn">Entendi</button></form>
     </dialog>
     <script type="module" src="js/app.js"></script>

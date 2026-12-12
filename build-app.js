@@ -66,7 +66,7 @@ execFileSync(process.execPath, ['--experimental-sea-config', configPath], { stdi
 //    Precisa vir ANTES do postject: reescrever os recursos depois apagaria o blob injetado.
 fs.rmSync(OUT_EXE, { force: true });
 fs.copyFileSync(process.execPath, OUT_EXE);
-const TOOLS = path.join(BUILD, 'tools');
+const TOOLS = path.join(BUILD, 'tools'); // rcedit
 execFileSync('npm.cmd', ['install', '--no-save', '--no-audit', '--no-fund', '--loglevel=error', '--prefix', `"${TOOLS}"`, 'rcedit@5.0.2'], { stdio: 'inherit', shell: true });
 const rcedit = path.join(TOOLS, 'node_modules', 'rcedit', 'bin', 'rcedit-x64.exe');
 // Mesmo binário do release oficial github.com/electron/rcedit v2.0.0 (conferido por hash).

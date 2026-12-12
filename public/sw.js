@@ -1,0 +1,53 @@
+// Service worker do V+ (app instalado no celular / PWA).
+// Estratégia "rede primeiro": com internet, sempre pega a versão mais nova do site
+// (então cada deploy na Vercel chega na hora). Sem internet, abre a última versão
+// guardada. Vídeos, addons de outros sites e APIs externas não passam por aqui.
+
+const CACHE = 'vplus-shell-v1';
+const SHELL = [
+    '/',
+    '/index.html',
+    '/css/style.css',
+    '/js/app.js',
+    '/js/store.js',
+    '/js/addons.js',
+    '/js/player.js',
+    '/js/util.js',
+    '/icon-192.png',
+    '/manifest.webmanifest'
+];
+
+self.addEventListener('install', (event) => {
+    event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).catch(() => {}));
+    self.skipWaiting();
+});
+
+self.addEventListener('activate', (event) => {
+    event.waitUntil((async () => {
+        const keys = await caches.keys();
+        await Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)));
+        await self.clients.claim();
+    })());
+});
+
+self.addEventListener('fetch', (event) => {
+    const req = event.request;
+    const url = new URL(req.url);
+    if (req.method !== 'GET' || url.origin !== self.location.origin) return;
+    // Arquivos grandes/streams nunca vão para o cache.
+    if (req.headers.has('range')) return;
+
+    event.respondWith((async () => {
+        const cache = await caches.open(CACHE);
+        try {
+            const res = await fetch(req, { cache: 'no-cache' });
+            if (res.ok && res.type === 'basic') cache.put(req, res.clone());
+            return res;
+        } catch {
+            const cached = await cache.match(req, { ignoreSearch: req.mode === 'navigate' });
+            if (cached) return cached;
+            if (req.mode === 'navigate') return (await cache.match('/index.html')) || Response.error();
+            return Response.error();
+        }
+    })());
+});
