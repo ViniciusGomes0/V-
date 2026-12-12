@@ -276,6 +276,8 @@ body { padding-bottom: env(safe-area-inset-bottom); }
     transition: background .15s, transform .1s;
 }
 .pc-btn:hover { background: rgba(255, 255, 255, .14); }
+.pc-btn[hidden] { display: none; }
+.pc-btn.is-on { color: var(--accent-2); }
 .pc-btn:active { transform: scale(.92); }
 .pc-btn svg { width: 26px; height: 26px; }
 .pc-time { font-size: 14px; font-variant-numeric: tabular-nums; color: #e8e6ef; margin-left: 8px; white-space: nowrap; }
