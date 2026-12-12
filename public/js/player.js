@@ -4,10 +4,12 @@
 import { fetchResource, resourceUrl, supports, streamKind } from './addons.js';
 import { esc, safeUrl, formatTime } from './util.js';
 import { controlsMarkup, setupControls } from './player-controls.js';
+import { t, lang as uiLang } from './i18n.js';
+import { displayName } from './titles.js';
 
 const HLS_JS_URL = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';
 const PROGRESS_INTERVAL_MS = 5000;
-const PREFERRED_LANGS = ['por', 'pob', 'pt', 'pt-br', 'eng', 'en', 'spa', 'es'];
+const PREFERRED_LANGS = { 'pt-BR': ['pob', 'por', 'pt-br', 'pt', 'eng', 'en', 'spa', 'es'], en: ['eng', 'en', 'por', 'pob', 'pt', 'spa', 'es'], es: ['spa', 'es', 'eng', 'en', 'por', 'pob', 'pt'] }[uiLang] || ['eng', 'en'];
 
 let hlsLoader = null;
 function loadHlsJs() {
@@ -98,7 +100,7 @@ async function fetchSubtitleVtt(url, serverUrl, serverOnline) {
 
 function langLabel(code) {
     try {
-        return new Intl.DisplayNames(['pt-BR'], { type: 'language' }).of(code.length === 3 ? ({ por: 'pt', pob: 'pt-BR', eng: 'en', spa: 'es', fre: 'fr', ger: 'de', ita: 'it', jpn: 'ja' }[code] || code) : code) || code;
+        return new Intl.DisplayNames([uiLang], { type: 'language' }).of(code.length === 3 ? ({ por: 'pt', pob: 'pt-BR', eng: 'en', spa: 'es', fre: 'fr', ger: 'de', ita: 'it', jpn: 'ja' }[code] || code) : code) || code;
     } catch {
         return code;
     }
@@ -112,18 +114,18 @@ export function mountPlayer(root, payload, store) {
     const serverUrl = state0.ctx.settings.serverUrl;
     const kind = streamKind(stream);
     const backHref = `#/detail/${encodeURIComponent(preview.type)}/${encodeURIComponent(preview.id)}${preview.type !== 'movie' && videoId ? '/' + encodeURIComponent(videoId) : ''}`;
-    const subtitle = [season != null && episode != null ? `T${season} E${episode}` : '', videoTitle, addonName && `via ${addonName}`].filter(Boolean).join(' · ');
+    const subtitle = [season != null && episode != null ? t('ep.tiny', { s: season, e: episode }) : '', videoTitle, addonName && t('player.via', { a: addonName })].filter(Boolean).join(' · ');
 
     root.innerHTML = `
         <div class="player no-video">
             <div class="player-top">
-                <a class="icon-btn" href="${esc(backHref)}" aria-label="Voltar">←</a>
+                <a class="icon-btn" href="${esc(backHref)}" aria-label="${esc(t('common.back'))}">←</a>
                 <div class="player-title">
-                    <strong>${esc(preview.name)}</strong>
+                    <strong>${esc(displayName(preview.id, preview.name))}</strong>
                     <span class="muted small">${esc(subtitle)}</span>
                 </div>
             </div>
-            <div class="player-stage" id="stage"><div class="player-msg">Preparando stream…</div></div>
+            <div class="player-stage" id="stage"><div class="player-msg">${esc(t('player.preparing'))}</div></div>
         </div>`;
     const playerEl = root.querySelector('.player');
     const stage = root.querySelector('#stage');
@@ -151,8 +153,8 @@ export function mountPlayer(root, payload, store) {
     if (kind === 'external') {
         const link = safeUrl(stream.externalUrl);
         showMessage(link
-            ? `<p>Este stream abre fora do app.</p><a class="btn" href="${esc(link)}" target="_blank" rel="noopener noreferrer">Abrir link externo</a>`
-            : '<p>Link externo não suportado neste dispositivo.</p>');
+            ? `<p>${esc(t('player.external'))}</p><a class="btn" href="${esc(link)}" target="_blank" rel="noopener noreferrer">${esc(t('player.openExternal'))}</a>`
+            : `<p>${esc(t('player.externalUnsupported'))}</p>`);
         return { destroy() {} };
     }
 
@@ -196,12 +198,12 @@ export function mountPlayer(root, payload, store) {
             attach(hlsTranscodeUrl(serverUrl, mediaUrl)).catch(onFatal);
             return;
         }
-        showMessage(`<p>Não foi possível reproduzir.</p><p class="muted small">${esc(error.message || error)}</p><a class="btn ghost" href="${esc(backHref)}">Escolher outro stream</a>`);
+        showMessage(`<p>${esc(t('player.failed'))}</p><p class="muted small">${esc(error.message || error)}</p><a class="btn ghost" href="${esc(backHref)}">${esc(t('player.otherStream'))}</a>`);
     }
 
     video.addEventListener('error', () => {
         const code = video.error?.code;
-        onFatal(new Error({ 2: 'erro de rede', 3: 'erro de decodificação', 4: 'formato não suportado' }[code] || 'erro desconhecido'));
+        onFatal(new Error({ 2: t('player.errNetwork'), 3: t('player.errDecode'), 4: t('player.errFormat') }[code] || t('player.errUnknown')));
     });
 
     // Progresso → biblioteca (como o core atualiza LibraryItem.state durante o play)
@@ -221,7 +223,7 @@ export function mountPlayer(root, payload, store) {
         const item = store.getState().ctx.library[preview.id];
         if (item && item.videoId === videoId && item.timeOffset > 5 && item.timeOffset < video.duration - 10) {
             video.currentTime = item.timeOffset;
-            flash(`Retomando de ${formatTime(item.timeOffset)}`);
+            flash(t('player.resuming', { t: formatTime(item.timeOffset) }));
         }
     }, { once: true });
 
@@ -264,7 +266,7 @@ export function mountPlayer(root, payload, store) {
         const rank = (l) => { const i = PREFERRED_LANGS.indexOf(l); return i === -1 ? 99 : i; };
         const langs = [...byLang.keys()].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
         const selected = subsSelect.value;
-        subsSelect.innerHTML = '<option value="">Legendas desligadas</option>' + langs.map((lang) =>
+        subsSelect.innerHTML = `<option value="">${esc(t('pc.subsOff'))}</option>` + langs.map((lang) =>
             `<optgroup label="${esc(langLabel(lang))}">${byLang.get(lang).map((s, i) =>
                 `<option value="${esc(s.url)}" data-lang="${esc(lang)}">${esc(langLabel(lang))} ${i + 1} · ${esc(s.origin)}</option>`).join('')}</optgroup>`).join('');
         subsSelect.value = selected;
@@ -286,7 +288,7 @@ export function mountPlayer(root, payload, store) {
             video.appendChild(track);
             track.track.mode = 'showing';
         } catch (e) {
-            flash(`Não foi possível carregar a legenda (${e.message})`);
+            flash(t('player.subFailed', { e: e.message }));
         }
     });
 
@@ -311,14 +313,14 @@ export function mountPlayer(root, payload, store) {
             const online = s.server.status === 'online';
             if (kind === 'url') {
                 const direct = safeUrl(stream.url);
-                if (!direct) throw new Error('Só URLs http(s) são suportadas no navegador.');
+                if (!direct) throw new Error(t('player.httpOnly'));
                 mediaUrl = stream.behaviorHints?.proxyHeaders && online ? proxiedUrl(serverUrl, direct, stream.behaviorHints.proxyHeaders) : direct;
             } else if (kind === 'torrent') {
-                if (!online) throw new Error('Streams de torrent precisam do streaming server online (veja a página Addons).');
-                showMessage('Conectando aos peers…');
+                if (!online) throw new Error(t('player.torrentNeedsServer'));
+                showMessage(esc(t('player.peers')));
                 mediaUrl = await createTorrent(serverUrl, stream, { season, episode });
             } else {
-                throw new Error(`Tipo de stream "${kind}" ainda não suportado no protótipo.`);
+                throw new Error(t('player.kindUnsupported', { k: kind }));
             }
             if (destroyed) return;
             await attach(mediaUrl);

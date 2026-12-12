@@ -1,0 +1,268 @@
+// Idiomas do V+. Trocar de idioma recarrega a página com tudo traduzido:
+// interface, nomes das linhas do Início, títulos dos filmes (via Wikidata) e busca.
+
+const STORAGE_KEY = 'vplus.lang';
+
+export const LANGS = [
+    { code: 'pt-BR', label: 'Português (BR)', short: 'PT', wikidata: ['pt-br', 'pt'], search: 'pt' },
+    { code: 'en', label: 'English', short: 'EN', wikidata: ['en'], search: 'en' },
+    { code: 'es', label: 'Español', short: 'ES', wikidata: ['es'], search: 'es' }
+];
+
+function detect() {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (LANGS.some((l) => l.code === saved)) return saved;
+    const nav = (navigator.language || 'pt-BR').toLowerCase();
+    if (nav.startsWith('pt')) return 'pt-BR';
+    if (nav.startsWith('es')) return 'es';
+    if (nav.startsWith('en')) return 'en';
+    return 'pt-BR';
+}
+
+export const lang = detect();
+export const langInfo = LANGS.find((l) => l.code === lang);
+
+export function setLang(code) {
+    localStorage.setItem(STORAGE_KEY, code);
+    location.reload();
+}
+
+// ---------------------------------------------------------------------------
+// Textos. Chaves terminadas em "Html" contêm marcação (só texto nosso, nunca de addons).
+// ---------------------------------------------------------------------------
+const STRINGS = {
+    'pt-BR': {
+        'nav.home': 'Início', 'nav.library': 'Biblioteca', 'nav.addons': 'Addons',
+        'install.long': 'Instale nosso app', 'install.short': 'Instalar',
+        'install.unavailable': 'Instalador indisponível no momento.',
+        'install.done': 'V+ instalado! Abra pelo ícone na tela inicial.',
+        'search.placeholder': 'Buscar filmes e séries', 'lang.label': 'Idioma',
+        'dialog.ok': 'Entendi',
+        'dialog.windows.title': 'Baixando o V+ para Windows',
+        'dialog.windows.1Html': 'Abra o arquivo <strong>VPlus.exe</strong> quando o download terminar.',
+        'dialog.windows.2Html': 'Se aparecer “O Windows protegeu o computador”, clique em <strong>Mais informações</strong> e depois em <strong>Executar assim mesmo</strong>. O aviso aparece porque o app não tem assinatura digital.',
+        'dialog.windows.3Html': 'O V+ se instala sozinho, cria um atalho na Área de Trabalho e no Menu Iniciar e abre numa janela própria.',
+        'dialog.ios.title': 'Instalar o V+ no iPhone/iPad',
+        'dialog.ios.1Html': 'Abra este site no <strong>Safari</strong>.',
+        'dialog.ios.2Html': 'Toque em <strong>Compartilhar</strong> (o quadrado com a seta para cima).',
+        'dialog.ios.3Html': 'Escolha <strong>Adicionar à Tela de Início</strong> e toque em <strong>Adicionar</strong>.',
+        'dialog.ios.note': 'O V+ aparece na tela inicial com o ícone dele e abre em tela cheia, como um app.',
+        'dialog.android.title': 'Instalar o V+ no celular',
+        'dialog.android.1Html': 'Abra este site no <strong>Chrome</strong>.',
+        'dialog.android.2Html': 'Toque no menu <strong>⋮</strong> no canto superior direito.',
+        'dialog.android.3Html': 'Escolha <strong>Instalar app</strong> (ou <strong>Adicionar à tela inicial</strong>).',
+        'dialog.android.note': 'O V+ aparece entre os seus apps, com o ícone dele, e abre em tela cheia.',
+        'update.ready': 'Atualização do V+ pronta.', 'update.appReady': 'Nova versão do V+ ({v}) pronta.',
+        'update.restart': 'Reiniciar para atualizar', 'update.restarting': 'Reiniciando…', 'update.later': 'Depois',
+        'update.notBack': 'O V+ não voltou sozinho. Abra pelo atalho.', 'update.failed': 'Não foi possível aplicar a atualização.',
+        'card.watched': 'Assistido', 'row.loadFailed': 'Falhou ao carregar: {e}', 'row.noResults': 'Nenhum resultado.',
+        'type.movie': 'Filmes', 'type.series': 'Séries', 'type.channel': 'Canais', 'type.tv': 'TV',
+        'continue.title': 'Continuar assistindo', 'continue.of': '{a} de {b}', 'common.remove': 'Remover',
+        'ep.short': 'T{s} · E{e}', 'ep.tiny': 'T{s} E{e}',
+        'empty.noAddons': 'Nenhum addon instalado.', 'empty.install': 'Instalar addons', 'loading.addons': 'Carregando addons…',
+        'search.resultsFor': 'Resultados para "{q}"', 'search.prompt': 'Busque um filme ou série',
+        'player.invalid': 'Link de player inválido.', 'common.back': 'Voltar',
+        'library.title': 'Biblioteca', 'library.empty': 'Sua biblioteca está vazia. Use “Adicionar à biblioteca” na página de um título.',
+        'addons.title': 'Addons', 'addons.install': 'Instalar', 'addons.installing': 'Instalando…',
+        'addons.server': 'Streaming server', 'addons.serverHelp': 'Necessário para torrents. Se o app oficial estiver aberto nesta máquina, o servidor dele responde em 127.0.0.1:11470.',
+        'addons.saveTest': 'Salvar e testar', 'addons.online': 'Online', 'addons.offline': 'Offline: streams de torrent ficam indisponíveis',
+        'addons.checking': 'Testando…', 'addons.localData': 'Dados locais', 'addons.reset': 'Restaurar addons padrão',
+        'addons.cinemetaWarn': 'Sem o Cinemeta não há metadados para ids IMDb',
+        'addons.confirmRemove': 'Remover o addon "{name}"?', 'addons.confirmReset': 'Voltar para os addons padrão (Cinemeta + V+ Filmes Abertos)?',
+        'addons.already': 'Este addon já está instalado.', 'addons.manifestFailed': 'Não foi possível carregar o manifest: {e}',
+        'addons.installed': 'Addon "{name}" instalado.', 'addons.urlHttp': 'A URL precisa ser http(s).',
+        'addons.urlManifest': 'A URL do addon precisa terminar em /manifest.json.', 'addons.invalidManifest': 'Manifest inválido: faltam id/name.',
+        'meta.none': 'Nenhum addon instalado forneceu metadados para este título.', 'meta.director': 'Direção', 'meta.cast': 'Elenco',
+        'meta.inLibrary': '✓ Na biblioteca', 'meta.addLibrary': '+ Adicionar à biblioteca', 'meta.source': 'Metadados: {a}',
+        'episodes.title': 'Episódios', 'episodes.specials': 'Especiais', 'episodes.season': 'Temporada {n}', 'episodes.watched': ' · ✓ assistido',
+        'streams.title': 'Streams', 'streams.pickEpisode': 'Escolha um episódio para ver os streams.', 'common.loading': 'Carregando…',
+        'streams.none': 'Nenhum addon instalado fornece streams para este título.', 'streams.error': 'Erro: {e}', 'streams.empty': 'Sem streams.',
+        'streams.needsServer': 'Requer streaming server online', 'streams.unsupported': 'Tipo de stream não suportado no protótipo',
+        'kind.external': 'Externo', 'kind.archive': 'Arquivo',
+        'player.preparing': 'Preparando stream…', 'player.external': 'Este stream abre fora do app.', 'player.openExternal': 'Abrir link externo',
+        'player.externalUnsupported': 'Link externo não suportado neste dispositivo.', 'player.failed': 'Não foi possível reproduzir.',
+        'player.otherStream': 'Escolher outro stream', 'player.errNetwork': 'erro de rede', 'player.errDecode': 'erro de decodificação',
+        'player.errFormat': 'formato não suportado', 'player.errUnknown': 'erro desconhecido', 'player.resuming': 'Retomando de {t}',
+        'player.peers': 'Conectando aos peers…', 'player.torrentNeedsServer': 'Streams de torrent precisam do streaming server online (veja a página Addons).',
+        'player.kindUnsupported': 'Tipo de stream "{k}" ainda não suportado no protótipo.', 'player.httpOnly': 'Só URLs http(s) são suportadas no navegador.',
+        'player.subFailed': 'Não foi possível carregar a legenda ({e})', 'player.via': 'via {a}',
+        'pc.play': 'Reproduzir', 'pc.pause': 'Pausar', 'pc.back10': 'Voltar 10 segundos', 'pc.fwd10': 'Avançar 10 segundos',
+        'pc.mute': 'Silenciar', 'pc.seek': 'Posição do vídeo', 'pc.volume': 'Volume', 'pc.fullscreen': 'Tela cheia',
+        'pc.exitFullscreen': 'Sair da tela cheia', 'pc.subtitles': 'Legendas', 'pc.subsOff': 'Legendas desligadas', 'pc.speed': 'Velocidade',
+        'pc.live': 'AO VIVO', 'pc.speedFlash': 'Velocidade {x}', 'pc.volumeFlash': 'Volume {n}%', 'pc.muted': 'Sem som', 'pc.unmuted': 'Som ligado',
+        'row.trendingMovies': 'Filmes em alta', 'row.newMovies': 'Lançamentos de filmes {year}', 'row.trendingSeries': 'Séries em alta',
+        'row.newSeries': 'Lançamentos de séries {year}', 'row.spiderman': 'Homem-Aranha', 'row.action': 'Ação', 'row.comedy': 'Comédia',
+        'row.comedySeries': 'Séries de comédia', 'row.avengers': 'Vingadores', 'row.horror': 'Terror', 'row.animation': 'Animação',
+        'row.harryPotter': 'Harry Potter', 'row.scifi': 'Ficção científica', 'row.crimeSeries': 'Séries policiais', 'row.starWars': 'Star Wars',
+        'row.romance': 'Romance', 'row.thriller': 'Suspense', 'row.batman': 'Batman', 'row.family': 'Para a família', 'row.reality': 'Reality shows',
+        'row.fastFurious': 'Velozes e Furiosos', 'row.drama': 'Drama', 'row.dramaSeries': 'Séries de drama', 'row.jurassic': 'Jurassic Park',
+        'row.fantasy': 'Fantasia', 'row.documentary': 'Documentários', 'row.toyStory': 'Toy Story', 'row.crime': 'Crime',
+        'row.animatedSeries': 'Séries de animação', 'row.johnWick': 'John Wick', 'row.scifiSeries': 'Séries de ficção científica',
+        'row.topMovies': 'Filmes mais bem avaliados', 'row.topSeries': 'Séries mais bem avaliadas',
+        'row.popular': 'Populares', 'row.new': 'Lançamentos', 'row.featured': 'Destaques',
+        'search.localized': 'Títulos em português'
+    },
+    en: {
+        'nav.home': 'Home', 'nav.library': 'Library', 'nav.addons': 'Add-ons',
+        'install.long': 'Install our app', 'install.short': 'Install',
+        'install.unavailable': 'Installer unavailable right now.',
+        'install.done': 'V+ installed! Open it from your home screen.',
+        'search.placeholder': 'Search movies and series', 'lang.label': 'Language',
+        'dialog.ok': 'Got it',
+        'dialog.windows.title': 'Downloading V+ for Windows',
+        'dialog.windows.1Html': 'Open <strong>VPlus.exe</strong> when the download finishes.',
+        'dialog.windows.2Html': 'If you see “Windows protected your PC”, click <strong>More info</strong> and then <strong>Run anyway</strong>. The warning appears because the app is not digitally signed.',
+        'dialog.windows.3Html': 'V+ installs itself, creates shortcuts on the Desktop and Start Menu, and opens in its own window.',
+        'dialog.ios.title': 'Install V+ on iPhone/iPad',
+        'dialog.ios.1Html': 'Open this site in <strong>Safari</strong>.',
+        'dialog.ios.2Html': 'Tap <strong>Share</strong> (the square with an arrow pointing up).',
+        'dialog.ios.3Html': 'Choose <strong>Add to Home Screen</strong> and tap <strong>Add</strong>.',
+        'dialog.ios.note': 'V+ appears on your home screen with its icon and opens full screen, like an app.',
+        'dialog.android.title': 'Install V+ on your phone',
+        'dialog.android.1Html': 'Open this site in <strong>Chrome</strong>.',
+        'dialog.android.2Html': 'Tap the <strong>⋮</strong> menu in the top-right corner.',
+        'dialog.android.3Html': 'Choose <strong>Install app</strong> (or <strong>Add to Home screen</strong>).',
+        'dialog.android.note': 'V+ shows up with your apps, with its own icon, and opens full screen.',
+        'update.ready': 'V+ update ready.', 'update.appReady': 'New V+ version ({v}) ready.',
+        'update.restart': 'Restart to update', 'update.restarting': 'Restarting…', 'update.later': 'Later',
+        'update.notBack': 'V+ did not come back on its own. Open it from the shortcut.', 'update.failed': 'Could not apply the update.',
+        'card.watched': 'Watched', 'row.loadFailed': 'Failed to load: {e}', 'row.noResults': 'No results.',
+        'type.movie': 'Movies', 'type.series': 'Series', 'type.channel': 'Channels', 'type.tv': 'TV',
+        'continue.title': 'Continue watching', 'continue.of': '{a} of {b}', 'common.remove': 'Remove',
+        'ep.short': 'S{s} · E{e}', 'ep.tiny': 'S{s} E{e}',
+        'empty.noAddons': 'No add-ons installed.', 'empty.install': 'Install add-ons', 'loading.addons': 'Loading add-ons…',
+        'search.resultsFor': 'Results for "{q}"', 'search.prompt': 'Search for a movie or series',
+        'player.invalid': 'Invalid player link.', 'common.back': 'Back',
+        'library.title': 'Library', 'library.empty': 'Your library is empty. Use “Add to library” on a title page.',
+        'addons.title': 'Add-ons', 'addons.install': 'Install', 'addons.installing': 'Installing…',
+        'addons.server': 'Streaming server', 'addons.serverHelp': 'Needed for torrents. If the official app is open on this computer, its server answers at 127.0.0.1:11470.',
+        'addons.saveTest': 'Save and test', 'addons.online': 'Online', 'addons.offline': 'Offline: torrent streams are unavailable',
+        'addons.checking': 'Testing…', 'addons.localData': 'Local data', 'addons.reset': 'Restore default add-ons',
+        'addons.cinemetaWarn': 'Without Cinemeta there is no metadata for IMDb ids',
+        'addons.confirmRemove': 'Remove the add-on "{name}"?', 'addons.confirmReset': 'Go back to the default add-ons (Cinemeta + V+ Filmes Abertos)?',
+        'addons.already': 'This add-on is already installed.', 'addons.manifestFailed': 'Could not load the manifest: {e}',
+        'addons.installed': 'Add-on "{name}" installed.', 'addons.urlHttp': 'The URL must be http(s).',
+        'addons.urlManifest': 'The add-on URL must end with /manifest.json.', 'addons.invalidManifest': 'Invalid manifest: missing id/name.',
+        'meta.none': 'No installed add-on provided metadata for this title.', 'meta.director': 'Director', 'meta.cast': 'Cast',
+        'meta.inLibrary': '✓ In library', 'meta.addLibrary': '+ Add to library', 'meta.source': 'Metadata: {a}',
+        'episodes.title': 'Episodes', 'episodes.specials': 'Specials', 'episodes.season': 'Season {n}', 'episodes.watched': ' · ✓ watched',
+        'streams.title': 'Streams', 'streams.pickEpisode': 'Pick an episode to see its streams.', 'common.loading': 'Loading…',
+        'streams.none': 'No installed add-on provides streams for this title.', 'streams.error': 'Error: {e}', 'streams.empty': 'No streams.',
+        'streams.needsServer': 'Requires the streaming server online', 'streams.unsupported': 'Stream type not supported in the prototype',
+        'kind.external': 'External', 'kind.archive': 'Archive',
+        'player.preparing': 'Preparing stream…', 'player.external': 'This stream opens outside the app.', 'player.openExternal': 'Open external link',
+        'player.externalUnsupported': 'External link not supported on this device.', 'player.failed': 'Could not play this stream.',
+        'player.otherStream': 'Choose another stream', 'player.errNetwork': 'network error', 'player.errDecode': 'decoding error',
+        'player.errFormat': 'unsupported format', 'player.errUnknown': 'unknown error', 'player.resuming': 'Resuming from {t}',
+        'player.peers': 'Connecting to peers…', 'player.torrentNeedsServer': 'Torrent streams need the streaming server online (see the Add-ons page).',
+        'player.kindUnsupported': 'Stream type "{k}" is not supported in the prototype yet.', 'player.httpOnly': 'Only http(s) URLs are supported in the browser.',
+        'player.subFailed': 'Could not load the subtitle ({e})', 'player.via': 'via {a}',
+        'pc.play': 'Play', 'pc.pause': 'Pause', 'pc.back10': 'Back 10 seconds', 'pc.fwd10': 'Forward 10 seconds',
+        'pc.mute': 'Mute', 'pc.seek': 'Video position', 'pc.volume': 'Volume', 'pc.fullscreen': 'Full screen',
+        'pc.exitFullscreen': 'Exit full screen', 'pc.subtitles': 'Subtitles', 'pc.subsOff': 'Subtitles off', 'pc.speed': 'Speed',
+        'pc.live': 'LIVE', 'pc.speedFlash': 'Speed {x}', 'pc.volumeFlash': 'Volume {n}%', 'pc.muted': 'Muted', 'pc.unmuted': 'Sound on',
+        'row.trendingMovies': 'Trending movies', 'row.newMovies': 'New movies {year}', 'row.trendingSeries': 'Trending series',
+        'row.newSeries': 'New series {year}', 'row.spiderman': 'Spider-Man', 'row.action': 'Action', 'row.comedy': 'Comedy',
+        'row.comedySeries': 'Comedy series', 'row.avengers': 'Avengers', 'row.horror': 'Horror', 'row.animation': 'Animation',
+        'row.harryPotter': 'Harry Potter', 'row.scifi': 'Sci-Fi', 'row.crimeSeries': 'Crime series', 'row.starWars': 'Star Wars',
+        'row.romance': 'Romance', 'row.thriller': 'Thriller', 'row.batman': 'Batman', 'row.family': 'Family', 'row.reality': 'Reality shows',
+        'row.fastFurious': 'Fast & Furious', 'row.drama': 'Drama', 'row.dramaSeries': 'Drama series', 'row.jurassic': 'Jurassic Park',
+        'row.fantasy': 'Fantasy', 'row.documentary': 'Documentaries', 'row.toyStory': 'Toy Story', 'row.crime': 'Crime',
+        'row.animatedSeries': 'Animated series', 'row.johnWick': 'John Wick', 'row.scifiSeries': 'Sci-Fi series',
+        'row.topMovies': 'Top rated movies', 'row.topSeries': 'Top rated series',
+        'row.popular': 'Popular', 'row.new': 'New', 'row.featured': 'Featured',
+        'search.localized': 'Titles in English'
+    },
+    es: {
+        'nav.home': 'Inicio', 'nav.library': 'Biblioteca', 'nav.addons': 'Complementos',
+        'install.long': 'Instala nuestra app', 'install.short': 'Instalar',
+        'install.unavailable': 'Instalador no disponible en este momento.',
+        'install.done': '¡V+ instalado! Ábrelo desde la pantalla de inicio.',
+        'search.placeholder': 'Buscar películas y series', 'lang.label': 'Idioma',
+        'dialog.ok': 'Entendido',
+        'dialog.windows.title': 'Descargando V+ para Windows',
+        'dialog.windows.1Html': 'Abre el archivo <strong>VPlus.exe</strong> cuando termine la descarga.',
+        'dialog.windows.2Html': 'Si aparece “Windows protegió su PC”, haz clic en <strong>Más información</strong> y luego en <strong>Ejecutar de todas formas</strong>. El aviso aparece porque la app no tiene firma digital.',
+        'dialog.windows.3Html': 'V+ se instala solo, crea accesos directos en el Escritorio y en el menú Inicio y se abre en su propia ventana.',
+        'dialog.ios.title': 'Instalar V+ en iPhone/iPad',
+        'dialog.ios.1Html': 'Abre este sitio en <strong>Safari</strong>.',
+        'dialog.ios.2Html': 'Toca <strong>Compartir</strong> (el cuadrado con la flecha hacia arriba).',
+        'dialog.ios.3Html': 'Elige <strong>Agregar a inicio</strong> y toca <strong>Agregar</strong>.',
+        'dialog.ios.note': 'V+ aparece en la pantalla de inicio con su icono y se abre en pantalla completa, como una app.',
+        'dialog.android.title': 'Instalar V+ en el móvil',
+        'dialog.android.1Html': 'Abre este sitio en <strong>Chrome</strong>.',
+        'dialog.android.2Html': 'Toca el menú <strong>⋮</strong> en la esquina superior derecha.',
+        'dialog.android.3Html': 'Elige <strong>Instalar app</strong> (o <strong>Agregar a la pantalla principal</strong>).',
+        'dialog.android.note': 'V+ aparece entre tus apps, con su propio icono, y se abre en pantalla completa.',
+        'update.ready': 'Actualización de V+ lista.', 'update.appReady': 'Nueva versión de V+ ({v}) lista.',
+        'update.restart': 'Reiniciar para actualizar', 'update.restarting': 'Reiniciando…', 'update.later': 'Después',
+        'update.notBack': 'V+ no volvió solo. Ábrelo desde el acceso directo.', 'update.failed': 'No se pudo aplicar la actualización.',
+        'card.watched': 'Visto', 'row.loadFailed': 'Error al cargar: {e}', 'row.noResults': 'Sin resultados.',
+        'type.movie': 'Películas', 'type.series': 'Series', 'type.channel': 'Canales', 'type.tv': 'TV',
+        'continue.title': 'Seguir viendo', 'continue.of': '{a} de {b}', 'common.remove': 'Quitar',
+        'ep.short': 'T{s} · E{e}', 'ep.tiny': 'T{s} E{e}',
+        'empty.noAddons': 'No hay complementos instalados.', 'empty.install': 'Instalar complementos', 'loading.addons': 'Cargando complementos…',
+        'search.resultsFor': 'Resultados para "{q}"', 'search.prompt': 'Busca una película o serie',
+        'player.invalid': 'Enlace de reproductor no válido.', 'common.back': 'Volver',
+        'library.title': 'Biblioteca', 'library.empty': 'Tu biblioteca está vacía. Usa “Agregar a la biblioteca” en la página de un título.',
+        'addons.title': 'Complementos', 'addons.install': 'Instalar', 'addons.installing': 'Instalando…',
+        'addons.server': 'Servidor de streaming', 'addons.serverHelp': 'Necesario para torrents. Si la app oficial está abierta en este equipo, su servidor responde en 127.0.0.1:11470.',
+        'addons.saveTest': 'Guardar y probar', 'addons.online': 'En línea', 'addons.offline': 'Sin conexión: los streams de torrent no están disponibles',
+        'addons.checking': 'Probando…', 'addons.localData': 'Datos locales', 'addons.reset': 'Restaurar complementos por defecto',
+        'addons.cinemetaWarn': 'Sin Cinemeta no hay metadatos para ids de IMDb',
+        'addons.confirmRemove': '¿Quitar el complemento "{name}"?', 'addons.confirmReset': '¿Volver a los complementos por defecto (Cinemeta + V+ Filmes Abertos)?',
+        'addons.already': 'Este complemento ya está instalado.', 'addons.manifestFailed': 'No se pudo cargar el manifest: {e}',
+        'addons.installed': 'Complemento "{name}" instalado.', 'addons.urlHttp': 'La URL debe ser http(s).',
+        'addons.urlManifest': 'La URL del complemento debe terminar en /manifest.json.', 'addons.invalidManifest': 'Manifest no válido: faltan id/name.',
+        'meta.none': 'Ningún complemento instalado proporcionó metadatos para este título.', 'meta.director': 'Dirección', 'meta.cast': 'Reparto',
+        'meta.inLibrary': '✓ En la biblioteca', 'meta.addLibrary': '+ Agregar a la biblioteca', 'meta.source': 'Metadatos: {a}',
+        'episodes.title': 'Episodios', 'episodes.specials': 'Especiales', 'episodes.season': 'Temporada {n}', 'episodes.watched': ' · ✓ visto',
+        'streams.title': 'Streams', 'streams.pickEpisode': 'Elige un episodio para ver sus streams.', 'common.loading': 'Cargando…',
+        'streams.none': 'Ningún complemento instalado ofrece streams para este título.', 'streams.error': 'Error: {e}', 'streams.empty': 'Sin streams.',
+        'streams.needsServer': 'Requiere el servidor de streaming en línea', 'streams.unsupported': 'Tipo de stream no compatible en el prototipo',
+        'kind.external': 'Externo', 'kind.archive': 'Archivo',
+        'player.preparing': 'Preparando stream…', 'player.external': 'Este stream se abre fuera de la app.', 'player.openExternal': 'Abrir enlace externo',
+        'player.externalUnsupported': 'Enlace externo no compatible en este dispositivo.', 'player.failed': 'No se pudo reproducir.',
+        'player.otherStream': 'Elegir otro stream', 'player.errNetwork': 'error de red', 'player.errDecode': 'error de decodificación',
+        'player.errFormat': 'formato no compatible', 'player.errUnknown': 'error desconocido', 'player.resuming': 'Reanudando desde {t}',
+        'player.peers': 'Conectando con los peers…', 'player.torrentNeedsServer': 'Los streams de torrent necesitan el servidor de streaming en línea (ver la página Complementos).',
+        'player.kindUnsupported': 'El tipo de stream "{k}" aún no es compatible en el prototipo.', 'player.httpOnly': 'En el navegador solo se admiten URLs http(s).',
+        'player.subFailed': 'No se pudo cargar el subtítulo ({e})', 'player.via': 'vía {a}',
+        'pc.play': 'Reproducir', 'pc.pause': 'Pausar', 'pc.back10': 'Retroceder 10 segundos', 'pc.fwd10': 'Avanzar 10 segundos',
+        'pc.mute': 'Silenciar', 'pc.seek': 'Posición del video', 'pc.volume': 'Volumen', 'pc.fullscreen': 'Pantalla completa',
+        'pc.exitFullscreen': 'Salir de pantalla completa', 'pc.subtitles': 'Subtítulos', 'pc.subsOff': 'Subtítulos desactivados', 'pc.speed': 'Velocidad',
+        'pc.live': 'EN VIVO', 'pc.speedFlash': 'Velocidad {x}', 'pc.volumeFlash': 'Volumen {n}%', 'pc.muted': 'Sin sonido', 'pc.unmuted': 'Sonido activado',
+        'row.trendingMovies': 'Películas en tendencia', 'row.newMovies': 'Estrenos de películas {year}', 'row.trendingSeries': 'Series en tendencia',
+        'row.newSeries': 'Estrenos de series {year}', 'row.spiderman': 'Spider-Man', 'row.action': 'Acción', 'row.comedy': 'Comedia',
+        'row.comedySeries': 'Series de comedia', 'row.avengers': 'Vengadores', 'row.horror': 'Terror', 'row.animation': 'Animación',
+        'row.harryPotter': 'Harry Potter', 'row.scifi': 'Ciencia ficción', 'row.crimeSeries': 'Series policiacas', 'row.starWars': 'Star Wars',
+        'row.romance': 'Romance', 'row.thriller': 'Suspenso', 'row.batman': 'Batman', 'row.family': 'En familia', 'row.reality': 'Reality shows',
+        'row.fastFurious': 'Rápidos y furiosos', 'row.drama': 'Drama', 'row.dramaSeries': 'Series de drama', 'row.jurassic': 'Jurassic Park',
+        'row.fantasy': 'Fantasía', 'row.documentary': 'Documentales', 'row.toyStory': 'Toy Story', 'row.crime': 'Crimen',
+        'row.animatedSeries': 'Series animadas', 'row.johnWick': 'John Wick', 'row.scifiSeries': 'Series de ciencia ficción',
+        'row.topMovies': 'Películas mejor valoradas', 'row.topSeries': 'Series mejor valoradas',
+        'row.popular': 'Populares', 'row.new': 'Estrenos', 'row.featured': 'Destacados',
+        'search.localized': 'Títulos en español'
+    }
+};
+
+/** Texto traduzido; {vars} são substituídas. Cai para pt-BR e depois para a própria chave. */
+export function t(key, vars = {}) {
+    const s = STRINGS[lang]?.[key] ?? STRINGS['pt-BR'][key] ?? key;
+    return s.replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? `{${k}}`));
+}
+
+/** Traduz o HTML estático da página (atributos data-i18n*). */
+export function applyStaticTranslations(root = document) {
+    document.documentElement.lang = lang;
+    root.querySelectorAll('[data-i18n]').forEach((el) => {
+        const key = el.dataset.i18n;
+        if (key.endsWith('Html')) el.innerHTML = t(key);
+        else el.textContent = t(key);
+    });
+    root.querySelectorAll('[data-i18n-placeholder]').forEach((el) => el.setAttribute('placeholder', t(el.dataset.i18nPlaceholder)));
+    root.querySelectorAll('[data-i18n-aria]').forEach((el) => el.setAttribute('aria-label', t(el.dataset.i18nAria)));
+}
+
+/** Data no formato do idioma escolhido. */
+export const formatDate = (d) => d.toLocaleDateString(lang);

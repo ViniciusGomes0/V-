@@ -58,6 +58,17 @@ Cada `git push` gera um novo deploy automaticamente.
 **Para adicionar filmes ao addon de demonstração**, edite a lista em `tools/build-addon.js`, rode
 `node tools/build-addon.js` e faça commit dos arquivos gerados em `public/addon/`.
 
+## Idiomas
+
+O seletor ao lado de "Instale nosso app" troca entre **Português (BR)**, **English** e **Español**. A escolha fica salva no aparelho.
+
+- **Interface e nomes das linhas:** `public/js/i18n.js`. Para acrescentar um idioma, copie um bloco de `STRINGS` e adicione-o em `LANGS`.
+- **Títulos dos filmes e séries:** vêm do **Wikidata** (grátis, sem chave), pelo id do IMDb (`public/js/titles.js`).
+  Ficam guardados no aparelho por 14 dias. Quando não há tradução, aparece o nome original.
+- **Busca:** fora do inglês, a primeira linha de resultados vem do Wikidata no idioma escolhido (ex.: "homem-aranha", "vingadores").
+- **Limites:** a sinopse continua em inglês, porque o Cinemeta só fornece inglês. Os pôsteres também continuam os originais.
+  Para traduzir a sinopse e ter pôsteres localizados, o caminho é a API do TMDB, que exige uma chave grátis.
+
 ## No celular (PWA)
 
 O site pode ser instalado como app no celular: abre em tela cheia, com o ícone do V+, e funciona sem internet com a última versão aberta.

@@ -7,6 +7,8 @@ import {
     supports, boardCatalogs, searchCatalogs, requiredExtraDefaults
 } from './addons.js';
 import { BOARD_LAYOUT, CINEMETA_ID, LEADING_ROWS } from './board-layout.js';
+import { t } from './i18n.js';
+import { requestTitles, searchLocalized, titlesEnabled } from './titles.js';
 
 const STORAGE = {
     addons: 'vplus.addons',
@@ -42,8 +44,8 @@ const initialState = () => ({
 let reqCounter = 0;
 const nextReq = () => ++reqCounter;
 
-// Nomes dos catálogos do Cinemeta em português (quando aparecem fora do layout do Início).
-const CATALOG_TITLES = { Popular: 'Populares', New: 'Lançamentos', Featured: 'Destaques' };
+// Nomes dos catálogos do Cinemeta no idioma escolhido (quando aparecem fora do layout do Início).
+const CATALOG_TITLES = { Popular: 'row.popular', New: 'row.new', Featured: 'row.featured' };
 
 function catalogRows(pairs, extra) {
     return pairs.map(({ addon, catalog, extra: own = {}, title }) => ({
@@ -52,7 +54,7 @@ function catalogRows(pairs, extra) {
         catalog,
         extra: { ...own, ...extra },
         customTitle: !!title,
-        title: title || [CATALOG_TITLES[catalog.name] || catalog.name || catalog.id, ...Object.values(own)].join(' '),
+        title: title || [CATALOG_TITLES[catalog.name] ? t(CATALOG_TITLES[catalog.name]) : catalog.name || catalog.id, ...Object.values(own)].join(' '),
         status: 'loading',
         metas: []
     }));
@@ -73,7 +75,7 @@ function boardPairs(addons) {
         const defaults = requiredExtraDefaults(catalog, entry.extra);
         if (!defaults) return [];
         const extra = { ...defaults, ...entry.extra };
-        const title = entry.title.replace('{year}', extra.genre || '').trim();
+        const title = t(entry.title, { year: extra.genre || '' }).trim();
         return [{ addon: cinemeta, catalog, extra, title }];
     });
     return [...curated.slice(0, LEADING_ROWS), ...others, ...curated.slice(LEADING_ROWS)];
@@ -82,7 +84,8 @@ function boardPairs(addons) {
 function fetchRowsEffect(scope, rows, reqId) {
     return (dispatch) => {
         rows.forEach((row) => {
-            fetchResource(row.addon, 'catalog', row.catalog.type, row.catalog.id, row.extra)
+            // row.load: linha que não vem de addon (ex.: busca no idioma escolhido via Wikidata)
+            (row.load ? row.load().then((metas) => ({ metas })) : fetchResource(row.addon, 'catalog', row.catalog.type, row.catalog.id, row.extra))
                 .then((resp) => dispatch({ type: 'CatalogLoaded', scope, reqId, key: row.key, metas: Array.isArray(resp.metas) ? resp.metas : [] }))
                 .catch((error) => dispatch({ type: 'CatalogLoaded', scope, reqId, key: row.key, error: error.message }));
         });
@@ -154,11 +157,11 @@ export function update(state, msg) {
                 return { state: { ...state, addonsPage: { installing: false, error: e.message } }, effects: [] };
             }
             if (state.ctx.addons.some((a) => a.transportUrl === transportUrl)) {
-                return { state: { ...state, addonsPage: { installing: false, error: 'Este addon já está instalado.' } }, effects: [] };
+                return { state: { ...state, addonsPage: { installing: false, error: t('addons.already') } }, effects: [] };
             }
             const effect = (dispatch) => fetchManifest(transportUrl)
                 .then((manifest) => dispatch({ type: 'AddonInstalled', addon: { transportUrl, manifest } }))
-                .catch((e) => dispatch({ type: 'AddonInstallFailed', error: `Não foi possível carregar o manifest: ${e.message}` }));
+                .catch((e) => dispatch({ type: 'AddonInstallFailed', error: t('addons.manifestFailed', { e: e.message }) }));
             return { state: { ...state, addonsPage: { installing: true, error: null } }, effects: [effect] };
         }
         case 'AddonInstalled': {
@@ -166,7 +169,7 @@ export function update(state, msg) {
             save(STORAGE.addons, addons);
             return {
                 state: { ...state, ctx: { ...state.ctx, addons }, addonsPage: { installing: false, error: null } },
-                effects: [], toast: `Addon "${msg.addon.manifest.name}" instalado.`
+                effects: [], toast: t('addons.installed', { name: msg.addon.manifest.name })
             };
         }
         case 'AddonInstallFailed':
@@ -189,11 +192,26 @@ export function update(state, msg) {
             if (!query) return { state: { ...state, search: { query: '', rows: [] } }, effects: [] };
             const reqId = nextReq();
             const rows = catalogRows(searchCatalogs(state.ctx.addons), { search: query });
+            if (titlesEnabled) {
+                // Primeira linha: títulos no idioma escolhido (Wikidata), ex.: "homem-aranha".
+                rows.unshift({
+                    key: `wikidata|${query}`,
+                    addon: { transportUrl: 'wikidata', manifest: { name: 'Wikidata' } },
+                    catalog: { type: 'movie', id: 'wikidata-search' },
+                    extra: {},
+                    customTitle: true,
+                    title: t('search.localized'),
+                    status: 'loading',
+                    metas: [],
+                    load: () => searchLocalized(query)
+                });
+            }
             return { state: { ...state, search: { query, rows, reqId } }, effects: [fetchRowsEffect('search', rows, reqId)] };
         }
         case 'CatalogLoaded': {
             const section = state[msg.scope];
             if (section.reqId !== msg.reqId) return { state, effects: [] }; // resposta atrasada
+            if (msg.metas) requestTitles(msg.metas.slice(0, 40).map((m) => m.id));
             const rows = section.rows.map((row) => row.key !== msg.key ? row
                 : msg.error ? { ...row, status: 'error', error: msg.error }
                     : { ...row, status: 'ready', metas: msg.metas });
@@ -223,6 +241,7 @@ export function update(state, msg) {
         }
         case 'MetaLoaded': {
             if (!state.detail || state.detail.reqId !== msg.reqId) return { state, effects: [] };
+            requestTitles([state.detail.id]);
             const meta = msg.meta || state.ctx.library[state.detail.id]?.preview || null;
             const videos = Array.isArray(meta?.videos) ? meta.videos : [];
             const seasons = [...new Set(videos.map((v) => v.season).filter((s) => s !== undefined))].sort((a, b) => (a || 99) - (b || 99));

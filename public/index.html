@@ -19,53 +19,57 @@
     <header class="topbar">
         <a class="brand" href="#/">V<span>+</span></a>
         <nav>
-            <a href="#/" data-nav="board">Início</a>
-            <a href="#/library" data-nav="library">Biblioteca</a>
-            <a href="#/addons" data-nav="addons">Addons</a>
+            <a href="#/" data-nav="board" data-i18n="nav.home">Início</a>
+            <a href="#/library" data-nav="library" data-i18n="nav.library">Biblioteca</a>
+            <a href="#/addons" data-nav="addons" data-i18n="nav.addons">Addons</a>
         </nav>
         <a id="install-app" class="btn install-app" href="/download/VPlus.exe" download="VPlus.exe" hidden>
             <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M12 3a1 1 0 0 1 1 1v9.59l3.3-3.3a1 1 0 1 1 1.4 1.42l-5 5a1 1 0 0 1-1.4 0l-5-5a1 1 0 1 1 1.4-1.42l3.3 3.3V4a1 1 0 0 1 1-1ZM5 19a1 1 0 0 1 1-1h12a1 1 0 1 1 0 2H6a1 1 0 0 1-1-1Z"/></svg>
-            <span class="label-long">Instale nosso app</span><span class="label-short">Instalar</span>
+            <span class="label-long" data-i18n="install.long">Instale nosso app</span><span class="label-short" data-i18n="install.short">Instalar</span>
         </a>
+        <label class="lang-picker" data-i18n-aria="lang.label" aria-label="Idioma">
+            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm6.93 6h-2.95a15.6 15.6 0 0 0-1.38-3.56A8.03 8.03 0 0 1 18.93 8ZM12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96ZM4.26 14a8.2 8.2 0 0 1 0-4h3.38a16.5 16.5 0 0 0 0 4H4.26Zm.81 2h2.95c.32 1.25.78 2.45 1.38 3.56A7.99 7.99 0 0 1 5.07 16ZM8.02 8H5.07a7.99 7.99 0 0 1 4.33-3.56A15.6 15.6 0 0 0 8.02 8ZM12 19.96A14.1 14.1 0 0 1 10.09 16h3.82A14.1 14.1 0 0 1 12 19.96ZM14.34 14H9.66a14.7 14.7 0 0 1 0-4h4.68a14.7 14.7 0 0 1 0 4Zm.26 5.56c.6-1.11 1.06-2.31 1.38-3.56h2.95a8.03 8.03 0 0 1-4.33 3.56ZM16.36 14a16.5 16.5 0 0 0 0-4h3.38a8.2 8.2 0 0 1 0 4h-3.38Z"/></svg>
+            <select id="lang-select"></select>
+        </label>
         <form id="search-form" class="search" role="search">
-            <input id="search-input" type="search" placeholder="Buscar filmes e séries" autocomplete="off">
+            <input id="search-input" type="search" data-i18n-placeholder="search.placeholder" placeholder="Buscar filmes e séries" autocomplete="off">
         </form>
     </header>
     <main id="view"></main>
     <div id="toast" class="toast" role="status"></div>
     <div id="update-banner" class="update-banner" role="status" hidden>
-        <span class="update-text">Atualização do V+ pronta.</span>
-        <button class="btn small">Reiniciar para atualizar</button>
-        <button class="link-btn small update-later">Depois</button>
+        <span class="update-text" data-i18n="update.ready">Atualização do V+ pronta.</span>
+        <button class="btn small" data-i18n="update.restart">Reiniciar para atualizar</button>
+        <button class="link-btn small update-later" data-i18n="update.later">Depois</button>
     </div>
     <dialog id="install-dialog" class="dialog">
         <section data-install="windows">
-            <h2>Baixando o V+ para Windows</h2>
+            <h2 data-i18n="dialog.windows.title">Baixando o V+ para Windows</h2>
             <ol>
-                <li>Abra o arquivo <strong>VPlus.exe</strong> quando o download terminar.</li>
-                <li>Se aparecer “O Windows protegeu o computador”, clique em <strong>Mais informações</strong> e depois em <strong>Executar assim mesmo</strong>. O aviso aparece porque o app não tem assinatura digital.</li>
-                <li>O V+ se instala sozinho, cria um atalho na Área de Trabalho e no Menu Iniciar e abre numa janela própria.</li>
+                <li data-i18n="dialog.windows.1Html"></li>
+                <li data-i18n="dialog.windows.2Html"></li>
+                <li data-i18n="dialog.windows.3Html"></li>
             </ol>
         </section>
         <section data-install="ios">
-            <h2>Instalar o V+ no iPhone/iPad</h2>
+            <h2 data-i18n="dialog.ios.title">Instalar o V+ no iPhone/iPad</h2>
             <ol>
-                <li>Abra este site no <strong>Safari</strong>.</li>
-                <li>Toque em <strong>Compartilhar</strong> <span class="ios-share" aria-hidden="true">⎋</span> (o quadrado com a seta para cima).</li>
-                <li>Escolha <strong>Adicionar à Tela de Início</strong> e toque em <strong>Adicionar</strong>.</li>
+                <li data-i18n="dialog.ios.1Html"></li>
+                <li data-i18n="dialog.ios.2Html"></li>
+                <li data-i18n="dialog.ios.3Html"></li>
             </ol>
-            <p class="muted small">O V+ aparece na tela inicial com o ícone dele e abre em tela cheia, como um app.</p>
+            <p class="muted small" data-i18n="dialog.ios.note"></p>
         </section>
         <section data-install="android">
-            <h2>Instalar o V+ no celular</h2>
+            <h2 data-i18n="dialog.android.title">Instalar o V+ no celular</h2>
             <ol>
-                <li>Abra este site no <strong>Chrome</strong>.</li>
-                <li>Toque no menu <strong>⋮</strong> no canto superior direito.</li>
-                <li>Escolha <strong>Instalar app</strong> (ou <strong>Adicionar à tela inicial</strong>).</li>
+                <li data-i18n="dialog.android.1Html"></li>
+                <li data-i18n="dialog.android.2Html"></li>
+                <li data-i18n="dialog.android.3Html"></li>
             </ol>
-            <p class="muted small">O V+ aparece entre os seus apps, com o ícone dele, e abre em tela cheia.</p>
+            <p class="muted small" data-i18n="dialog.android.note"></p>
         </section>
-        <form method="dialog"><button class="btn">Entendi</button></form>
+        <form method="dialog"><button class="btn" data-i18n="dialog.ok">Entendi</button></form>
     </dialog>
     <script type="module" src="js/app.js"></script>
 </body>

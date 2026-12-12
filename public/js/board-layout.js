@@ -6,7 +6,7 @@
 //   catalog "top"        → populares (aceita genre e search)
 //   catalog "year"       → lançamentos; sem extra, usa o ano mais recente que o Cinemeta oferece
 //   catalog "imdbRating" → mais bem avaliados (aceita genre)
-// "{year}" no título vira o ano escolhido.
+// title é uma chave de i18n.js; "{year}" no texto vira o ano escolhido.
 //
 // Para mudar a ordem ou acrescentar linhas, edite esta lista.
 
@@ -16,39 +16,39 @@ export const CINEMETA_ID = 'com.linvo.cinemeta';
 export const LEADING_ROWS = 4;
 
 export const BOARD_LAYOUT = [
-    { type: 'movie', catalog: 'top', title: 'Filmes em alta' },
-    { type: 'movie', catalog: 'year', title: 'Lançamentos de filmes {year}' },
-    { type: 'series', catalog: 'top', title: 'Séries em alta' },
-    { type: 'series', catalog: 'year', title: 'Lançamentos de séries {year}' },
+    { type: 'movie', catalog: 'top', title: 'row.trendingMovies' },
+    { type: 'movie', catalog: 'year', title: 'row.newMovies' },
+    { type: 'series', catalog: 'top', title: 'row.trendingSeries' },
+    { type: 'series', catalog: 'year', title: 'row.newSeries' },
 
-    { type: 'movie', catalog: 'top', extra: { search: 'spider-man' }, title: 'Homem-Aranha' },
-    { type: 'movie', catalog: 'top', extra: { genre: 'Action' }, title: 'Ação' },
-    { type: 'movie', catalog: 'top', extra: { genre: 'Comedy' }, title: 'Comédia' },
-    { type: 'series', catalog: 'top', extra: { genre: 'Comedy' }, title: 'Séries de comédia' },
-    { type: 'movie', catalog: 'top', extra: { search: 'avengers' }, title: 'Vingadores' },
-    { type: 'movie', catalog: 'top', extra: { genre: 'Horror' }, title: 'Terror' },
-    { type: 'movie', catalog: 'top', extra: { genre: 'Animation' }, title: 'Animação' },
-    { type: 'movie', catalog: 'top', extra: { search: 'harry potter' }, title: 'Harry Potter' },
-    { type: 'movie', catalog: 'top', extra: { genre: 'Sci-Fi' }, title: 'Ficção científica' },
-    { type: 'series', catalog: 'top', extra: { genre: 'Crime' }, title: 'Séries policiais' },
-    { type: 'movie', catalog: 'top', extra: { search: 'star wars' }, title: 'Star Wars' },
-    { type: 'movie', catalog: 'top', extra: { genre: 'Romance' }, title: 'Romance' },
-    { type: 'movie', catalog: 'top', extra: { genre: 'Thriller' }, title: 'Suspense' },
-    { type: 'movie', catalog: 'top', extra: { search: 'batman' }, title: 'Batman' },
-    { type: 'movie', catalog: 'top', extra: { genre: 'Family' }, title: 'Para a família' },
-    { type: 'series', catalog: 'top', extra: { genre: 'Reality-TV' }, title: 'Reality shows' },
-    { type: 'movie', catalog: 'top', extra: { search: 'fast & furious' }, title: 'Velozes e Furiosos' },
-    { type: 'movie', catalog: 'top', extra: { genre: 'Drama' }, title: 'Drama' },
-    { type: 'series', catalog: 'top', extra: { genre: 'Drama' }, title: 'Séries de drama' },
-    { type: 'movie', catalog: 'top', extra: { search: 'jurassic' }, title: 'Jurassic Park' },
-    { type: 'movie', catalog: 'top', extra: { genre: 'Fantasy' }, title: 'Fantasia' },
-    { type: 'movie', catalog: 'top', extra: { genre: 'Documentary' }, title: 'Documentários' },
-    { type: 'movie', catalog: 'top', extra: { search: 'toy story' }, title: 'Toy Story' },
-    { type: 'movie', catalog: 'top', extra: { genre: 'Crime' }, title: 'Crime' },
-    { type: 'series', catalog: 'top', extra: { genre: 'Animation' }, title: 'Séries de animação' },
-    { type: 'movie', catalog: 'top', extra: { search: 'john wick' }, title: 'John Wick' },
-    { type: 'series', catalog: 'top', extra: { genre: 'Sci-Fi' }, title: 'Séries de ficção científica' },
+    { type: 'movie', catalog: 'top', extra: { search: 'spider-man' }, title: 'row.spiderman' },
+    { type: 'movie', catalog: 'top', extra: { genre: 'Action' }, title: 'row.action' },
+    { type: 'movie', catalog: 'top', extra: { genre: 'Comedy' }, title: 'row.comedy' },
+    { type: 'series', catalog: 'top', extra: { genre: 'Comedy' }, title: 'row.comedySeries' },
+    { type: 'movie', catalog: 'top', extra: { search: 'avengers' }, title: 'row.avengers' },
+    { type: 'movie', catalog: 'top', extra: { genre: 'Horror' }, title: 'row.horror' },
+    { type: 'movie', catalog: 'top', extra: { genre: 'Animation' }, title: 'row.animation' },
+    { type: 'movie', catalog: 'top', extra: { search: 'harry potter' }, title: 'row.harryPotter' },
+    { type: 'movie', catalog: 'top', extra: { genre: 'Sci-Fi' }, title: 'row.scifi' },
+    { type: 'series', catalog: 'top', extra: { genre: 'Crime' }, title: 'row.crimeSeries' },
+    { type: 'movie', catalog: 'top', extra: { search: 'star wars' }, title: 'row.starWars' },
+    { type: 'movie', catalog: 'top', extra: { genre: 'Romance' }, title: 'row.romance' },
+    { type: 'movie', catalog: 'top', extra: { genre: 'Thriller' }, title: 'row.thriller' },
+    { type: 'movie', catalog: 'top', extra: { search: 'batman' }, title: 'row.batman' },
+    { type: 'movie', catalog: 'top', extra: { genre: 'Family' }, title: 'row.family' },
+    { type: 'series', catalog: 'top', extra: { genre: 'Reality-TV' }, title: 'row.reality' },
+    { type: 'movie', catalog: 'top', extra: { search: 'fast & furious' }, title: 'row.fastFurious' },
+    { type: 'movie', catalog: 'top', extra: { genre: 'Drama' }, title: 'row.drama' },
+    { type: 'series', catalog: 'top', extra: { genre: 'Drama' }, title: 'row.dramaSeries' },
+    { type: 'movie', catalog: 'top', extra: { search: 'jurassic' }, title: 'row.jurassic' },
+    { type: 'movie', catalog: 'top', extra: { genre: 'Fantasy' }, title: 'row.fantasy' },
+    { type: 'movie', catalog: 'top', extra: { genre: 'Documentary' }, title: 'row.documentary' },
+    { type: 'movie', catalog: 'top', extra: { search: 'toy story' }, title: 'row.toyStory' },
+    { type: 'movie', catalog: 'top', extra: { genre: 'Crime' }, title: 'row.crime' },
+    { type: 'series', catalog: 'top', extra: { genre: 'Animation' }, title: 'row.animatedSeries' },
+    { type: 'movie', catalog: 'top', extra: { search: 'john wick' }, title: 'row.johnWick' },
+    { type: 'series', catalog: 'top', extra: { genre: 'Sci-Fi' }, title: 'row.scifiSeries' },
 
-    { type: 'movie', catalog: 'imdbRating', title: 'Filmes mais bem avaliados' },
-    { type: 'series', catalog: 'imdbRating', title: 'Séries mais bem avaliadas' }
+    { type: 'movie', catalog: 'imdbRating', title: 'row.topMovies' },
+    { type: 'series', catalog: 'imdbRating', title: 'row.topSeries' }
 ];

@@ -4,6 +4,8 @@ import { createStore } from './store.js';
 import { streamKind, hasResource, CINEMETA_URL } from './addons.js';
 import { esc, safeUrl, encodePayload, decodePayload, patchList, formatTime } from './util.js';
 import { mountPlayer } from './player.js';
+import { t, lang, LANGS, setLang, applyStaticTranslations, formatDate } from './i18n.js';
+import { displayName, requestTitles, onTitles } from './titles.js';
 
 const store = createStore();
 const view = document.getElementById('view');
@@ -96,24 +98,24 @@ function posterCard(meta, library) {
     const progress = item && item.duration && item.timeOffset ? Math.min(100, (item.timeOffset / item.duration) * 100) : 0;
     const year = meta.releaseInfo || meta.year || '';
     return `
-        <a class="card" href="${href.detail(meta.type, meta.id)}" title="${esc(meta.name)}">
+        <a class="card" href="${href.detail(meta.type, meta.id)}" title="${esc(displayName(meta.id, meta.name))}">
             <div class="poster ${meta.posterShape === 'landscape' ? 'landscape' : ''}">
                 ${img ? `<img loading="lazy" src="${esc(img)}" alt="" onerror="this.remove()">` : ''}
                 <span class="poster-fallback">${esc((meta.name || '?').slice(0, 1))}</span>
-                ${item?.watched ? '<span class="badge-watched" title="Assistido">✓</span>' : ''}
+                ${item?.watched ? `<span class="badge-watched" title="${esc(t('card.watched'))}">✓</span>` : ''}
                 ${progress ? `<span class="progress"><i style="width:${progress}%"></i></span>` : ''}
             </div>
-            <div class="card-title">${esc(meta.name)}</div>
+            <div class="card-title" data-title-id="${esc(meta.id)}" data-fallback="${esc(meta.name)}">${esc(displayName(meta.id, meta.name))}</div>
             <div class="card-sub">${esc(year)}</div>
         </a>`;
 }
 
 function catalogRow(row, library) {
-    const typeLabel = { movie: 'Filmes', series: 'Séries', channel: 'Canais', tv: 'TV' }[row.catalog.type] || row.catalog.type;
+    const typeLabel = { movie: t('type.movie'), series: t('type.series'), channel: t('type.channel'), tv: t('type.tv') }[row.catalog.type] || row.catalog.type;
     let body;
     if (row.status === 'loading') body = `<div class="row-scroll">${'<div class="card skeleton"><div class="poster"></div></div>'.repeat(8)}</div>`;
-    else if (row.status === 'error') body = `<p class="muted small">Falhou ao carregar: ${esc(row.error)}</p>`;
-    else if (!row.metas.length) body = `<p class="muted small">Nenhum resultado.</p>`;
+    else if (row.status === 'error') body = `<p class="muted small">${esc(t('row.loadFailed', { e: row.error }))}</p>`;
+    else if (!row.metas.length) body = `<p class="muted small">${esc(t('row.noResults'))}</p>`;
     else body = `<div class="row-scroll">${row.metas.slice(0, 40).map((m) => posterCard({ type: row.catalog.type, ...m }, library)).join('')}</div>`;
     return `
         <section class="row">
@@ -132,11 +134,11 @@ function continueWatchingRow(library) {
     if (!items.length) return '';
     return `
         <section class="row" data-key="continue">
-            <header class="row-head"><h2>Continuar assistindo</h2></header>
+            <header class="row-head"><h2>${esc(t('continue.title'))}</h2></header>
             <div class="row-scroll">
                 ${items.map((i) => {
                     const pct = i.duration ? Math.min(100, (i.timeOffset / i.duration) * 100) : 0;
-                    const ep = i.season != null && i.episode != null ? `T${i.season} · E${i.episode}` : '';
+                    const ep = i.season != null && i.episode != null ? t('ep.short', { s: i.season, e: i.episode }) : '';
                     const img = safeUrl(i.preview.poster);
                     return `
                     <div class="card">
@@ -146,10 +148,10 @@ function continueWatchingRow(library) {
                                 <span class="poster-fallback">${esc((i.preview.name || '?').slice(0, 1))}</span>
                                 <span class="progress"><i style="width:${pct}%"></i></span>
                             </div>
-                            <div class="card-title">${esc(i.preview.name)}</div>
-                            <div class="card-sub">${esc(ep || formatTime(i.timeOffset) + ' de ' + formatTime(i.duration))}</div>
+                            <div class="card-title" data-title-id="${esc(i.id)}" data-fallback="${esc(i.preview.name)}">${esc(displayName(i.id, i.preview.name))}</div>
+                            <div class="card-sub">${esc(ep || t('continue.of', { a: formatTime(i.timeOffset), b: formatTime(i.duration) }))}</div>
                         </a>
-                        <button class="link-btn small" data-action="dismiss-continue" data-id="${esc(i.id)}">Remover</button>
+                        <button class="link-btn small" data-action="dismiss-continue" data-id="${esc(i.id)}">${esc(t('common.remove'))}</button>
                     </div>`;
                 }).join('')}
             </div>
@@ -157,7 +159,7 @@ function continueWatchingRow(library) {
 }
 
 function emptyAddonsHint() {
-    return `<div class="empty"><p>Nenhum addon instalado.</p><a class="btn" href="#/addons">Instalar addons</a></div>`;
+    return `<div class="empty"><p>${esc(t('empty.noAddons'))}</p><a class="btn" href="#/addons">${esc(t('empty.install'))}</a></div>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -171,9 +173,10 @@ const screens = {
         let lastLib;
         return {
             update(state) {
-                if (!state.ctx.ready) { rowsEl.innerHTML = '<p class="muted">Carregando addons…</p>'; return; }
+                if (!state.ctx.ready) { rowsEl.innerHTML = `<p class="muted">${esc(t('loading.addons'))}</p>`; return; }
                 if (!state.ctx.addons.length) { rowsEl.innerHTML = emptyAddonsHint(); return; }
                 if (lastLib !== state.ctx.library) {
+                    requestTitles(Object.keys(state.ctx.library));
                     contEl.innerHTML = continueWatchingRow(state.ctx.library);
                     lastLib = state.ctx.library;
                     rowsEl.innerHTML = ''; // biblioteca mudou: redesenha badges
@@ -189,7 +192,7 @@ const screens = {
         const rowsEl = root.querySelector('#rows');
         return {
             update(state) {
-                root.querySelector('#search-title').textContent = state.search.query ? `Resultados para "${state.search.query}"` : 'Busque um filme ou série';
+                root.querySelector('#search-title').textContent = state.search.query ? t('search.resultsFor', { q: state.search.query }) : t('search.prompt');
                 if (state.ctx.ready && !state.ctx.addons.some((a) => a.manifest.catalogs.length)) { rowsEl.innerHTML = emptyAddonsHint(); return; }
                 patchList(rowsEl, state.search.rows, (row) => row.key, (row) => catalogRow(row, state.ctx.library));
             }
@@ -234,21 +237,21 @@ const screens = {
         try {
             payload = decodePayload(r.payload || '');
         } catch {
-            root.innerHTML = '<div class="page"><p>Link de player inválido.</p><a class="btn" href="#/">Voltar</a></div>';
+            root.innerHTML = `<div class="page"><p>${esc(t('player.invalid'))}</p><a class="btn" href="#/">${esc(t('common.back'))}</a></div>`;
             return {};
         }
         return mountPlayer(root, payload, store);
     },
 
     library(root) {
-        root.innerHTML = `<div class="page"><h1 class="page-title">Biblioteca</h1><div id="lib"></div></div>`;
+        root.innerHTML = `<div class="page"><h1 class="page-title">${esc(t('library.title'))}</h1><div id="lib"></div></div>`;
         const el = root.querySelector('#lib');
         return {
             update(state) {
                 const items = Object.values(state.ctx.library).filter((i) => i.inLibrary && i.preview).sort((a, b) => b.mtime - a.mtime);
                 el.innerHTML = items.length
                     ? `<div class="grid">${items.map((i) => posterCard(i.preview, state.ctx.library)).join('')}</div>`
-                    : '<p class="muted">Sua biblioteca está vazia. Use “Adicionar à biblioteca” na página de um título.</p>';
+                    : `<p class="muted">${esc(t('library.empty'))}</p>`;
             }
         };
     },
@@ -256,22 +259,22 @@ const screens = {
     addons(root) {
         root.innerHTML = `
             <div class="page narrow">
-                <h1 class="page-title">Addons</h1>
+                <h1 class="page-title">${esc(t('addons.title'))}</h1>
                 <form class="install" id="install-form">
                     <input id="install-url" type="url" placeholder="https://…/manifest.json" autocomplete="off" required>
-                    <button class="btn" id="install-btn">Instalar</button>
+                    <button class="btn" id="install-btn">${esc(t('addons.install'))}</button>
                 </form>
                 <p class="error" id="install-error"></p>
                 <div id="addon-list"></div>
-                <h2 class="section-title">Streaming server</h2>
-                <p class="muted small">Necessário para torrents. Se o app oficial estiver aberto nesta máquina, o servidor dele responde em 127.0.0.1:11470.</p>
+                <h2 class="section-title">${esc(t('addons.server'))}</h2>
+                <p class="muted small">${esc(t('addons.serverHelp'))}</p>
                 <form class="install" id="server-form">
                     <input id="server-url" type="url" required>
-                    <button class="btn ghost">Salvar e testar</button>
+                    <button class="btn ghost">${esc(t('addons.saveTest'))}</button>
                 </form>
                 <p id="server-status" class="small"></p>
-                <h2 class="section-title">Dados locais</h2>
-                <button class="btn ghost" data-action="reset-addons">Restaurar addons padrão</button>
+                <h2 class="section-title">${esc(t('addons.localData'))}</h2>
+                <button class="btn ghost" data-action="reset-addons">${esc(t('addons.reset'))}</button>
             </div>`;
         const serverInput = root.querySelector('#server-url');
         serverInput.value = store.getState().ctx.settings.serverUrl;
@@ -288,18 +291,18 @@ const screens = {
             update(state) {
                 const { installing, error } = state.addonsPage;
                 root.querySelector('#install-btn').disabled = installing;
-                root.querySelector('#install-btn').textContent = installing ? 'Instalando…' : 'Instalar';
+                root.querySelector('#install-btn').textContent = installing ? t('addons.installing') : t('addons.install');
                 root.querySelector('#install-error').textContent = error || '';
                 if (!installing && !error && lastAddons && state.ctx.addons.length > lastAddons.length) root.querySelector('#install-url').value = '';
                 const s = state.server;
                 root.querySelector('#server-status').innerHTML = {
-                    online: `<span class="dot ok"></span> Online${s.version ? ' · v' + esc(s.version) : ''}`,
-                    offline: '<span class="dot off"></span> Offline: streams de torrent ficam indisponíveis',
-                    checking: '<span class="dot"></span> Testando…',
+                    online: `<span class="dot ok"></span> ${esc(t('addons.online'))}${s.version ? ' · v' + esc(s.version) : ''}`,
+                    offline: `<span class="dot off"></span> ${esc(t('addons.offline'))}`,
+                    checking: `<span class="dot"></span> ${esc(t('addons.checking'))}`,
                     unknown: ''
                 }[s.status];
                 if (lastAddons !== state.ctx.addons) {
-                    root.querySelector('#addon-list').innerHTML = state.ctx.addons.map(renderAddon).join('') || '<p class="muted">Nenhum addon instalado.</p>';
+                    root.querySelector('#addon-list').innerHTML = state.ctx.addons.map(renderAddon).join('') || `<p class="muted">${esc(t('empty.noAddons'))}</p>`;
                     lastAddons = state.ctx.addons;
                 }
             }
@@ -309,7 +312,7 @@ const screens = {
 
 function renderMeta(d, libItem) {
     if (d.metaStatus === 'loading') return '<div class="meta-head"><div class="poster big skeleton"></div><div><div class="sk-line w60"></div><div class="sk-line w40"></div></div></div>';
-    if (!d.meta) return `<div class="meta-head"><div><h1>${esc(d.id)}</h1><p class="muted">Nenhum addon instalado forneceu metadados para este título.</p></div></div>`;
+    if (!d.meta) return `<div class="meta-head"><div><h1>${esc(d.id)}</h1><p class="muted">${esc(t('meta.none'))}</p></div></div>`;
     const m = d.meta;
     const poster = safeUrl(m.poster);
     const facts = [m.releaseInfo || m.year, m.runtime, m.imdbRating && `★ ${m.imdbRating}`].filter(Boolean);
@@ -320,17 +323,17 @@ function renderMeta(d, libItem) {
         <div class="meta-head">
             <div class="poster big">${poster ? `<img src="${esc(poster)}" alt="" onerror="this.remove()">` : ''}<span class="poster-fallback">${esc((m.name || '?')[0])}</span></div>
             <div class="meta-info">
-                <h1>${esc(m.name)}</h1>
+                <h1 data-title-id="${esc(m.id || d.id)}" data-fallback="${esc(m.name)}">${esc(displayName(m.id || d.id, m.name))}</h1>
                 <p class="facts">${facts.map(esc).join(' · ')}</p>
                 ${genres.length ? `<p class="genres">${genres.map((g) => `<span>${esc(g)}</span>`).join('')}</p>` : ''}
                 <p class="desc">${esc(m.description || '')}</p>
-                ${people('Direção', m.director)}${people('Elenco', m.cast)}
+                ${people(esc(t('meta.director')), m.director)}${people(esc(t('meta.cast')), m.cast)}
                 <div class="actions">
                     <button class="btn ${libItem?.inLibrary ? 'ghost' : ''}" data-action="toggle-library" data-preview="${esc(JSON.stringify(preview))}">
-                        ${libItem?.inLibrary ? '✓ Na biblioteca' : '+ Adicionar à biblioteca'}
+                        ${esc(libItem?.inLibrary ? t('meta.inLibrary') : t('meta.addLibrary'))}
                     </button>
                 </div>
-                <p class="muted small">Metadados: ${esc(d.metaAddon || '')}</p>
+                <p class="muted small">${esc(t('meta.source', { a: d.metaAddon || '' }))}</p>
             </div>
         </div>`;
 }
@@ -346,8 +349,8 @@ function renderEpisodes(d, libItem) {
     return `
         <section class="episodes">
             <header class="row-head">
-                <h2>Episódios</h2>
-                ${seasons.length > 1 ? `<select data-action="select-season">${seasons.map((s) => `<option value="${esc(s)}" ${s === d.season ? 'selected' : ''}>${s === 0 ? 'Especiais' : 'Temporada ' + esc(s)}</option>`).join('')}</select>` : ''}
+                <h2>${esc(t('episodes.title'))}</h2>
+                ${seasons.length > 1 ? `<select data-action="select-season">${seasons.map((s) => `<option value="${esc(s)}" ${s === d.season ? 'selected' : ''}>${esc(s === 0 ? t('episodes.specials') : t('episodes.season', { n: s }))}</option>`).join('')}</select>` : ''}
             </header>
             <ol class="ep-list">
                 ${list.map((v) => {
@@ -360,7 +363,7 @@ function renderEpisodes(d, libItem) {
                             <div class="ep-thumb">${thumb ? `<img loading="lazy" src="${esc(thumb)}" alt="" onerror="this.remove()">` : ''}</div>
                             <div class="ep-text">
                                 <strong>${v.episode != null ? esc(v.episode) + '. ' : ''}${esc(v.name || v.title || v.id)}</strong>
-                                <span class="muted small">${released ? esc(released.toLocaleDateString('pt-BR')) : ''}${watched[v.id] ? ' · ✓ assistido' : ''}</span>
+                                <span class="muted small">${released ? esc(formatDate(released)) : ''}${watched[v.id] ? esc(t('episodes.watched')) : ''}</span>
                             </div>
                         </a>
                     </li>`;
@@ -369,7 +372,7 @@ function renderEpisodes(d, libItem) {
         </section>`;
 }
 
-const KIND_LABEL = { url: 'HTTP', youtube: 'YouTube', torrent: 'Torrent', magnet: 'Magnet', frame: 'Embed', external: 'Externo', archive: 'Arquivo', nzb: 'Usenet', unknown: '?' };
+const KIND_LABEL = { url: 'HTTP', youtube: 'YouTube', torrent: 'Torrent', magnet: 'Magnet', frame: 'Embed', external: t('kind.external'), archive: t('kind.archive'), nzb: 'Usenet', unknown: '?' };
 
 function playable(kind, serverOnline) {
     if (kind === 'url' || kind === 'youtube' || kind === 'frame' || kind === 'external') return true;
@@ -379,9 +382,9 @@ function playable(kind, serverOnline) {
 
 function renderStreams(d, state) {
     if (!d.videoId) {
-        return `<h2>Streams</h2><p class="muted small">${d.meta?.videos?.length ? 'Escolha um episódio para ver os streams.' : 'Carregando…'}</p>`;
+        return `<h2>${esc(t('streams.title'))}</h2><p class="muted small">${esc(d.meta?.videos?.length ? t('streams.pickEpisode') : t('common.loading'))}</p>`;
     }
-    if (!d.streams.length) return '<h2>Streams</h2><p class="muted small">Nenhum addon instalado fornece streams para este título.</p>';
+    if (!d.streams.length) return `<h2>${esc(t('streams.title'))}</h2><p class="muted small">${esc(t('streams.none'))}</p>`;
     const serverOnline = state.server.status === 'online';
     const meta = d.meta || {};
     const video = (meta.videos || []).find((v) => v.id === d.videoId);
@@ -389,15 +392,15 @@ function renderStreams(d, state) {
     const groups = d.streams.map((g) => {
         let body;
         if (g.status === 'loading') body = '<div class="sk-line w80"></div><div class="sk-line w60"></div>';
-        else if (g.status === 'error') body = `<p class="muted small">Erro: ${esc(g.error)}</p>`;
-        else if (!g.streams.length) body = '<p class="muted small">Sem streams.</p>';
+        else if (g.status === 'error') body = `<p class="muted small">${esc(t('streams.error', { e: g.error }))}</p>`;
+        else if (!g.streams.length) body = `<p class="muted small">${esc(t('streams.empty'))}</p>`;
         else body = g.streams.map((s) => {
             const kind = streamKind(s);
             const ok = playable(kind, serverOnline);
             const title = s.title || s.description || '';
             const payload = { stream: s, preview, videoId: d.videoId, season: video?.season, episode: video?.episode, addonName: g.addonName, videoTitle: video?.name || video?.title };
             const tag = ok ? 'a' : 'div';
-            const attrs = ok ? `href="${href.player(payload)}"` : `title="${kind === 'torrent' ? 'Requer streaming server online' : 'Tipo de stream não suportado no protótipo'}"`;
+            const attrs = ok ? `href="${href.player(payload)}"` : `title="${esc(kind === 'torrent' ? t('streams.needsServer') : t('streams.unsupported'))}"`;
             return `
                 <${tag} class="stream ${ok ? '' : 'disabled'}" ${attrs}>
                     <span class="stream-name">${esc(s.name || g.addonName)}</span>
@@ -407,7 +410,7 @@ function renderStreams(d, state) {
         }).join('');
         return `<div class="stream-group"><h3>${esc(g.addonName)}</h3>${body}</div>`;
     }).join('');
-    return `<h2>Streams${video ? ` <span class="muted">· T${esc(video.season)} E${esc(video.episode)}</span>` : ''}</h2>${groups}`;
+    return `<h2>${esc(t('streams.title'))}${video ? ` <span class="muted">· ${esc(t('ep.tiny', { s: video.season, e: video.episode }))}</span>` : ''}</h2>${groups}`;
 }
 
 function renderAddon(addon) {
@@ -425,7 +428,7 @@ function renderAddon(addon) {
                 <p class="tags">${m.types.map((t) => `<span>${esc(t)}</span>`).join('')}${resources.map((r) => `<span class="res">${esc(r)}</span>`).join('')}</p>
                 <code class="small">${esc(addon.transportUrl)}</code>
             </div>
-            <button class="btn ghost small" data-action="uninstall" data-url="${esc(addon.transportUrl)}" ${isCore ? 'title="Sem o Cinemeta não há metadados para ids IMDb"' : ''}>Remover</button>
+            <button class="btn ghost small" data-action="uninstall" data-url="${esc(addon.transportUrl)}" ${isCore ? `title="${esc(t('addons.cinemetaWarn'))}"` : ''}>${esc(t('common.remove'))}</button>
         </article>`;
 }
 
@@ -439,9 +442,9 @@ document.addEventListener('click', (e) => {
     if (action === 'toggle-library') store.dispatch({ type: 'ToggleLibrary', preview: JSON.parse(el.dataset.preview) });
     if (action === 'uninstall') {
         const addon = store.getState().ctx.addons.find((a) => a.transportUrl === el.dataset.url);
-        if (addon && confirm(`Remover o addon "${addon.manifest.name}"?`)) store.dispatch({ type: 'UninstallAddon', transportUrl: el.dataset.url });
+        if (addon && confirm(t('addons.confirmRemove', { name: addon.manifest.name }))) store.dispatch({ type: 'UninstallAddon', transportUrl: el.dataset.url });
     }
-    if (action === 'reset-addons' && confirm('Voltar para os addons padrão (Cinemeta + V+ Filmes Abertos)?')) store.dispatch({ type: 'ResetAddons' });
+    if (action === 'reset-addons' && confirm(t('addons.confirmReset'))) store.dispatch({ type: 'ResetAddons' });
     if (action === 'dismiss-continue') store.dispatch({ type: 'DismissContinue', id: el.dataset.id });
 });
 
@@ -478,7 +481,7 @@ window.addEventListener('beforeinstallprompt', (e) => {
 window.addEventListener('appinstalled', () => {
     deferredInstall = null;
     document.getElementById('install-app').hidden = true;
-    toast('V+ instalado! Abra pelo ícone na tela inicial.');
+    toast(t('install.done'));
 });
 
 function showInstallHelp(kind) {
@@ -521,7 +524,7 @@ function showInstallHelp(kind) {
         if (isWindowsDesktop) {
             if (!installerUrl) {
                 e.preventDefault();
-                toast('Instalador indisponível no momento.');
+                toast(t('install.unavailable'));
                 return;
             }
             showInstallHelp('windows'); // o download segue pelo link
@@ -554,7 +557,7 @@ function watchForUpdates() {
             const s = await (await fetch('/update/status', { cache: 'no-store' })).json();
             const key = `${s.app?.version || ''}|${s.web?.commit || ''}`;
             if (!s.ready || key === dismissedFor) return;
-            text.textContent = s.app ? `Nova versão do V+ (${s.app.version}) pronta.` : 'Atualização do V+ pronta.';
+            text.textContent = s.app ? t('update.appReady', { v: s.app.version }) : t('update.ready');
             banner.dataset.key = key;
             banner.hidden = false;
         } catch { /* servidor reiniciando */ }
@@ -562,7 +565,7 @@ function watchForUpdates() {
 
     button.addEventListener('click', async () => {
         button.disabled = true;
-        button.textContent = 'Reiniciando…';
+        button.textContent = t('update.restarting');
         try {
             const r = await (await fetch('/update/apply', { method: 'POST' })).json();
             if (r.action === 'reload') location.reload();
@@ -576,12 +579,12 @@ function watchForUpdates() {
                     } catch { /* ainda reiniciando */ }
                     await new Promise((res) => setTimeout(res, 1000));
                 }
-                toast('O V+ não voltou sozinho. Abra pelo atalho.');
+                toast(t('update.notBack'));
             }
         } catch {
             button.disabled = false;
-            button.textContent = 'Reiniciar para atualizar';
-            toast('Não foi possível aplicar a atualização.');
+            button.textContent = t('update.restart');
+            toast(t('update.failed'));
         }
     });
     banner.querySelector('.update-later').addEventListener('click', () => {
@@ -592,6 +595,26 @@ function watchForUpdates() {
     poll();
     setInterval(poll, 60 * 1000);
 }
+
+// ---------------------------------------------------------------------------
+// Idioma: seletor no topo e nomes traduzidos que chegam do Wikidata.
+// ---------------------------------------------------------------------------
+applyStaticTranslations();
+const langSelect = document.getElementById('lang-select');
+langSelect.innerHTML = LANGS.map((l) => `<option value="${l.code}" ${l.code === lang ? 'selected' : ''}>${esc(l.short)} · ${esc(l.label)}</option>`).join('');
+langSelect.addEventListener('change', () => setLang(langSelect.value));
+
+// Quando chegam traduções, troca os nomes já na tela sem redesenhar (mantém a rolagem).
+onTitles((ids) => {
+    const set = new Set(ids);
+    document.querySelectorAll('[data-title-id]').forEach((el) => {
+        if (set.has(el.dataset.titleId)) {
+            const name = displayName(el.dataset.titleId, el.dataset.fallback);
+            el.textContent = name;
+            el.closest('.card')?.setAttribute('title', name);
+        }
+    });
+});
 
 // Exposto para depuração no console (como getDebugState do core-web).
 window.vplus = { store, hasResource };

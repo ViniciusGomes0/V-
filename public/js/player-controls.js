@@ -2,7 +2,8 @@
 // play/pause, ±10 s, barra de progresso com prévia do tempo, volume, velocidade,
 // tela cheia, indicador de carregamento e auto-esconder quando o mouse para.
 
-import { formatTime } from './util.js';
+import { formatTime, esc } from './util.js';
+import { t, lang } from './i18n.js';
 
 const VOLUME_KEY = 'vplus.volume';
 const MUTED_KEY = 'vplus.muted';
@@ -29,32 +30,30 @@ export function controlsMarkup() {
         <div class="pc" id="pc">
             <div class="pc-progress">
                 <div class="pc-track"><div class="pc-buffered"></div><div class="pc-played"></div></div>
-                <input class="pc-seek" type="range" min="0" max="1000" step="1" value="0" aria-label="Posição do vídeo">
+                <input class="pc-seek" type="range" min="0" max="1000" step="1" value="0" aria-label="${esc(t('pc.seek'))}">
                 <div class="pc-tooltip" hidden>0:00</div>
             </div>
             <div class="pc-row">
-                <button class="pc-btn" data-pc="play" aria-label="Reproduzir">${icon('play')}</button>
-                <button class="pc-btn" data-pc="back" aria-label="Voltar 10 segundos">${icon('back')}</button>
-                <button class="pc-btn" data-pc="forward" aria-label="Avançar 10 segundos">${icon('forward')}</button>
+                <button class="pc-btn" data-pc="play" aria-label="${esc(t('pc.play'))}">${icon('play')}</button>
+                <button class="pc-btn" data-pc="back" aria-label="${esc(t('pc.back10'))}">${icon('back')}</button>
+                <button class="pc-btn" data-pc="forward" aria-label="${esc(t('pc.fwd10'))}">${icon('forward')}</button>
                 <div class="pc-volume">
-                    <button class="pc-btn" data-pc="mute" aria-label="Silenciar">${icon('volume')}</button>
-                    <input class="pc-vol" type="range" min="0" max="1" step="0.05" value="1" aria-label="Volume">
+                    <button class="pc-btn" data-pc="mute" aria-label="${esc(t('pc.mute'))}">${icon('volume')}</button>
+                    <input class="pc-vol" type="range" min="0" max="1" step="0.05" value="1" aria-label="${esc(t('pc.volume'))}">
                 </div>
                 <span class="pc-time"><span data-pc="current">0:00</span> / <span data-pc="duration">0:00</span></span>
                 <span class="pc-spacer"></span>
-                <label class="pc-select subs-picker" hidden title="Legendas">
+                <label class="pc-select subs-picker" hidden title="${esc(t('pc.subtitles'))}">
                     <span class="pc-label">CC</span>
-                    <select id="subs"><option value="">Legendas desligadas</option></select>
+                    <select id="subs"><option value="">${esc(t('pc.subsOff'))}</option></select>
                 </label>
-                <label class="pc-select" title="Velocidade">
+                <label class="pc-select" title="${esc(t('pc.speed'))}">
                     <span class="pc-label">⏱</span>
                     <select data-pc="speed">
-                        <option value="0.5">0,5×</option><option value="0.75">0,75×</option>
-                        <option value="1" selected>1×</option><option value="1.25">1,25×</option>
-                        <option value="1.5">1,5×</option><option value="2">2×</option>
+                        ${[0.5, 0.75, 1, 1.25, 1.5, 2].map((v) => `<option value="${v}" ${v === 1 ? 'selected' : ''}>${v.toLocaleString(lang)}×</option>`).join('')}
                     </select>
                 </label>
-                <button class="pc-btn" data-pc="fullscreen" aria-label="Tela cheia">${icon('fullscreen')}</button>
+                <button class="pc-btn" data-pc="fullscreen" aria-label="${esc(t('pc.fullscreen'))}">${icon('fullscreen')}</button>
             </div>
         </div>
         <div class="pc-center" aria-hidden="true"><span class="pc-big">${icon('play')}</span><span class="pc-spinner"></span></div>`;
@@ -94,7 +93,7 @@ export function setupControls({ player, video, flash, onBack }) {
     const syncPlay = () => {
         const paused = video.paused || video.ended;
         btnPlay.innerHTML = icon(paused ? 'play' : 'pause');
-        btnPlay.setAttribute('aria-label', paused ? 'Reproduzir' : 'Pausar');
+        btnPlay.setAttribute('aria-label', paused ? t('pc.play') : t('pc.pause'));
         player.classList.toggle('is-paused', paused);
         wake();
     };
@@ -138,7 +137,7 @@ export function setupControls({ player, video, flash, onBack }) {
     };
     const syncTime = () => {
         const d = video.duration;
-        dur.textContent = isFinite(d) ? formatTime(d) : 'AO VIVO';
+        dur.textContent = isFinite(d) ? formatTime(d) : t('pc.live');
         if (dragging) return;
         cur.textContent = formatTime(video.currentTime);
         setBar(isFinite(d) && d > 0 ? video.currentTime / d : 0);
@@ -203,7 +202,7 @@ export function setupControls({ player, video, flash, onBack }) {
     syncVolume();
 
     // ---------- velocidade ----------
-    on(speed, 'change', () => { video.playbackRate = parseFloat(speed.value); flash(`Velocidade ${speed.selectedOptions[0].textContent}`); });
+    on(speed, 'change', () => { video.playbackRate = parseFloat(speed.value); flash(t('pc.speedFlash', { x: speed.selectedOptions[0].textContent })); });
 
     // ---------- tela cheia ----------
     function toggleFullscreen() {
@@ -213,7 +212,7 @@ export function setupControls({ player, video, flash, onBack }) {
     const syncFullscreen = () => {
         const fs = !!document.fullscreenElement;
         btnFull.innerHTML = icon(fs ? 'exitFullscreen' : 'fullscreen');
-        btnFull.setAttribute('aria-label', fs ? 'Sair da tela cheia' : 'Tela cheia');
+        btnFull.setAttribute('aria-label', fs ? t('pc.exitFullscreen') : t('pc.fullscreen'));
     };
     on(btnFull, 'click', toggleFullscreen);
     on(document, 'fullscreenchange', syncFullscreen);
@@ -252,9 +251,9 @@ export function setupControls({ player, video, flash, onBack }) {
         if (k === ' ' || k === 'k' || k === 'K') { e.preventDefault(); toggle(); }
         else if (k === 'ArrowRight' || k === 'l' || k === 'L') { e.preventDefault(); skip(SKIP_S); }
         else if (k === 'ArrowLeft' || k === 'j' || k === 'J') { e.preventDefault(); skip(-SKIP_S); }
-        else if (k === 'ArrowUp') { e.preventDefault(); setVolume(video.volume + 0.05); flash(`Volume ${Math.round(video.volume * 100)}%`); }
-        else if (k === 'ArrowDown') { e.preventDefault(); setVolume(video.volume - 0.05); flash(`Volume ${Math.round(video.volume * 100)}%`); }
-        else if (k === 'm' || k === 'M') { video.muted = !video.muted; flash(video.muted ? 'Sem som' : 'Som ligado'); }
+        else if (k === 'ArrowUp') { e.preventDefault(); setVolume(video.volume + 0.05); flash(t('pc.volumeFlash', { n: Math.round(video.volume * 100) })); }
+        else if (k === 'ArrowDown') { e.preventDefault(); setVolume(video.volume - 0.05); flash(t('pc.volumeFlash', { n: Math.round(video.volume * 100) })); }
+        else if (k === 'm' || k === 'M') { video.muted = !video.muted; flash(video.muted ? t('pc.muted') : t('pc.unmuted')); }
         else if (k === 'f' || k === 'F') toggleFullscreen();
         else if (k === 'Escape' && !document.fullscreenElement) onBack();
         else return;

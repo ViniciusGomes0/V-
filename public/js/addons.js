@@ -1,6 +1,8 @@
 // Transporte e roteamento de addons — equivalente a stremio-core/src/addon_transport
 // e às regras de "qual addon responde a qual pedido" (types + idPrefixes).
 
+import { t } from './i18n.js';
+
 export const CINEMETA_URL = 'https://v3-cinemeta.strem.io/manifest.json';
 export const DEMO_ADDON_URL = `${location.origin}/addon/manifest.json`;
 export const DEFAULT_ADDON_URLS = [CINEMETA_URL, DEMO_ADDON_URL];
@@ -14,8 +16,8 @@ export function normalizeTransportUrl(input) {
     let url = String(input || '').trim();
     if (url.startsWith('stremio://')) url = 'https://' + url.slice('stremio://'.length);
     const parsed = new URL(url); // lança erro se for inválida
-    if (!/^https?:$/.test(parsed.protocol)) throw new Error('A URL precisa ser http(s).');
-    if (!parsed.pathname.endsWith(MANIFEST_PATH)) throw new Error('A URL do addon precisa terminar em /manifest.json.');
+    if (!/^https?:$/.test(parsed.protocol)) throw new Error(t('addons.urlHttp'));
+    if (!parsed.pathname.endsWith(MANIFEST_PATH)) throw new Error(t('addons.urlManifest'));
     return parsed.toString();
 }
 
@@ -37,7 +39,7 @@ async function fetchJSON(url) {
 export async function fetchManifest(transportUrl) {
     const manifest = await fetchJSON(transportUrl);
     if (!manifest || typeof manifest.id !== 'string' || typeof manifest.name !== 'string') {
-        throw new Error('Manifest inválido: faltam id/name.');
+        throw new Error(t('addons.invalidManifest'));
     }
     manifest.resources = Array.isArray(manifest.resources) ? manifest.resources : [];
     manifest.catalogs = Array.isArray(manifest.catalogs) ? manifest.catalogs : [];

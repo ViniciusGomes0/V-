@@ -47,6 +47,13 @@ img { display: block; }
 .topbar nav a.active { color: var(--text); background: var(--bg-3); }
 .install-app { padding: 7px 14px; font-size: 14px; white-space: nowrap; }
 .install-app[hidden] { display: none; }
+.lang-picker {
+    display: flex; align-items: center; gap: 4px; height: 34px; padding: 0 4px 0 10px;
+    border: 1px solid var(--line); border-radius: 999px; color: var(--muted); cursor: pointer;
+}
+.lang-picker:hover, .lang-picker:focus-within { border-color: var(--accent); color: var(--text); }
+.lang-picker select { background: transparent; border: 0; color: var(--text); font-size: 13px; font-weight: 600; padding: 6px 4px; cursor: pointer; outline: none; }
+.lang-picker option { background: var(--bg-2); color: var(--text); }
 .install-app .label-short { display: none; }
 .dialog [data-install][hidden] { display: none; }
 .ios-share { display: inline-block; transform: rotate(-90deg); }
