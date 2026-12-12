@@ -100,7 +100,7 @@ function posterCard(meta, library) {
     return `
         <a class="card" href="${href.detail(meta.type, meta.id)}" title="${esc(displayName(meta.id, meta.name))}">
             <div class="poster ${meta.posterShape === 'landscape' ? 'landscape' : ''}">
-                ${img ? `<img loading="lazy" src="${esc(img)}" alt="" onerror="this.remove()">` : ''}
+                ${img ? `<img loading="lazy" src="${esc(img)}" alt="">` : ''}
                 <span class="poster-fallback">${esc((meta.name || '?').slice(0, 1))}</span>
                 ${item?.watched ? `<span class="badge-watched" title="${esc(t('card.watched'))}">✓</span>` : ''}
                 ${progress ? `<span class="progress"><i style="width:${progress}%"></i></span>` : ''}
@@ -144,7 +144,7 @@ function continueWatchingRow(library) {
                     <div class="card">
                         <a href="${href.detail(i.preview.type, i.id, i.preview.type === 'movie' ? '' : i.videoId)}">
                             <div class="poster">
-                                ${img ? `<img loading="lazy" src="${esc(img)}" alt="" onerror="this.remove()">` : ''}
+                                ${img ? `<img loading="lazy" src="${esc(img)}" alt="">` : ''}
                                 <span class="poster-fallback">${esc((i.preview.name || '?').slice(0, 1))}</span>
                                 <span class="progress"><i style="width:${pct}%"></i></span>
                             </div>
@@ -321,7 +321,7 @@ function renderMeta(d, libItem) {
     const preview = { id: m.id || d.id, type: m.type || d.type, name: m.name, poster: m.poster };
     return `
         <div class="meta-head">
-            <div class="poster big">${poster ? `<img src="${esc(poster)}" alt="" onerror="this.remove()">` : ''}<span class="poster-fallback">${esc((m.name || '?')[0])}</span></div>
+            <div class="poster big">${poster ? `<img src="${esc(poster)}" alt="">` : ''}<span class="poster-fallback">${esc((m.name || '?')[0])}</span></div>
             <div class="meta-info">
                 <h1 data-title-id="${esc(m.id || d.id)}" data-fallback="${esc(m.name)}">${esc(displayName(m.id || d.id, m.name))}</h1>
                 <p class="facts">${facts.map(esc).join(' · ')}</p>
@@ -360,7 +360,7 @@ function renderEpisodes(d, libItem) {
                     return `
                     <li>
                         <a class="ep ${v.id === d.videoId ? 'active' : ''} ${future ? 'future' : ''}" href="${href.detail(d.type, d.id, v.id)}">
-                            <div class="ep-thumb">${thumb ? `<img loading="lazy" src="${esc(thumb)}" alt="" onerror="this.remove()">` : ''}</div>
+                            <div class="ep-thumb">${thumb ? `<img loading="lazy" src="${esc(thumb)}" alt="">` : ''}</div>
                             <div class="ep-text">
                                 <strong>${v.episode != null ? esc(v.episode) + '. ' : ''}${esc(v.name || v.title || v.id)}</strong>
                                 <span class="muted small">${released ? esc(formatDate(released)) : ''}${watched[v.id] ? esc(t('episodes.watched')) : ''}</span>
@@ -421,7 +421,7 @@ function renderAddon(addon) {
     const isCore = addon.transportUrl === CINEMETA_URL;
     return `
         <article class="addon">
-            <div class="addon-logo">${logo ? `<img src="${esc(logo)}" alt="" onerror="this.remove()">` : ''}<span>${esc(m.name[0])}</span></div>
+            <div class="addon-logo">${logo ? `<img src="${esc(logo)}" alt="">` : ''}<span>${esc(m.name[0])}</span></div>
             <div class="addon-info">
                 <h3>${esc(m.name)} <span class="muted small">v${esc(m.version)}</span></h3>
                 <p class="small">${esc(m.description || '')}</p>
@@ -447,6 +447,12 @@ document.addEventListener('click', (e) => {
     if (action === 'reset-addons' && confirm(t('addons.confirmReset'))) store.dispatch({ type: 'ResetAddons' });
     if (action === 'dismiss-continue') store.dispatch({ type: 'DismissContinue', id: el.dataset.id });
 });
+
+// Imagem que não carregou (capa, logo, miniatura): some e deixa a letra de fundo aparecer.
+// Fica aqui, e não em onerror="..." no HTML, para a Content-Security-Policy poder bloquear scripts inline.
+document.addEventListener('error', (e) => {
+    if (e.target instanceof HTMLImageElement) e.target.remove();
+}, true);
 
 document.addEventListener('change', (e) => {
     if (e.target.dataset.action === 'select-season') store.dispatch({ type: 'SelectSeason', season: Number(e.target.value) });

@@ -15,7 +15,7 @@ const path = require('path');
 const os = require('os');
 const { spawn, execFileSync } = require('child_process');
 
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.0.2';
 const ADDON_PREFIX = '/addon';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DIST_EXE = path.join(__dirname, 'dist', 'VPlus.exe');
@@ -44,11 +44,9 @@ const MIME = {
     '.ico': 'image/x-icon'
 };
 
-function sendJSON(res, status, body, cacheMaxAge) {
-    const headers = {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Access-Control-Allow-Origin': '*' // CORS é obrigatório no protocolo
-    };
+function sendJSON(res, status, body, cacheMaxAge, cors = false) {
+    const headers = { 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff' };
+    if (cors) headers['Access-Control-Allow-Origin'] = '*'; // só para o addon (obrigatório no protocolo)
     if (cacheMaxAge) headers['Cache-Control'] = `max-age=${cacheMaxAge}, public`;
     res.writeHead(status, headers);
     res.end(JSON.stringify(body));
@@ -57,9 +55,10 @@ function sendJSON(res, status, body, cacheMaxAge) {
 // Addon de demonstração: arquivos estáticos em public/addon/ (gerados por tools/build-addon.js).
 // Aqui só acrescentamos o CORS, obrigatório no protocolo, e o tipo JSON.
 function serveAddon(urlPath, res) {
-    const rel = path.normalize(decodeURIComponent(urlPath).replace(/^\/+/, ''));
+    const decoded = safeDecode(urlPath);
+    const rel = decoded === null ? '' : path.normalize(decoded.replace(/^\/+/, ''));
     const data = rel.startsWith('addon') && !rel.includes('..') ? readPublicFile(rel) : null;
-    if (!data) return sendJSON(res, 404, { err: 'not found' });
+    if (!data) return sendJSON(res, 404, { err: 'not found' }, 0, true);
     res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Access-Control-Allow-Origin': '*',
@@ -93,9 +92,22 @@ function readPublicFile(rel) {
     }
 }
 
+/** decodeURIComponent que não derruba o servidor com "%" malformado (ex.: /%E0%A4%A). */
+function safeDecode(value) {
+    try {
+        return decodeURIComponent(value);
+    } catch {
+        return null;
+    }
+}
+
 function serveStatic(urlPath, res) {
-    let rel = urlPath === '/' ? 'index.html' : decodeURIComponent(urlPath).replace(/^\/+/, '');
-    rel = path.normalize(rel);
+    const decoded = urlPath === '/' ? 'index.html' : safeDecode(urlPath);
+    if (decoded === null) {
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+        return res.end('400');
+    }
+    const rel = path.normalize(decoded.replace(/^\/+/, ''));
     if (rel.startsWith('..') || path.isAbsolute(rel)) {
         res.writeHead(403);
         return res.end();
@@ -105,7 +117,13 @@ function serveStatic(urlPath, res) {
         res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
         return res.end('404');
     }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(rel)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+    res.writeHead(200, {
+        'Content-Type': MIME[path.extname(rel)] || 'application/octet-stream',
+        'Cache-Control': 'no-cache',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+        'Referrer-Policy': 'strict-origin-when-cross-origin'
+    });
     res.end(data);
 }
 
@@ -128,20 +146,49 @@ function serveDownload(res) {
 let lastHeartbeat = Date.now();
 let byeAt = 0;
 
-// Rotas de atualização só aceitam chamadas da própria janela do app (sem Origin de outro site).
+// Rotas que mudam o estado do app só aceitam chamadas da própria janela (sem Origin de outro site).
 function sameOriginOnly(req) {
     const origin = req.headers.origin;
     return !origin || origin === `http://${req.headers.host}`;
 }
 
+// Proteção contra DNS rebinding: um site malicioso que aponte o próprio domínio para 127.0.0.1
+// chega com outro Host. Só atendemos 127.0.0.1/localhost (a não ser que HOST libere a rede local).
+const LOOPBACK_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
+const CHECK_HOST = IS_DESKTOP || !process.env.HOST;
+
 function createServer() {
     return http.createServer((req, res) => {
-        const urlPath = new URL(req.url, 'http://localhost').pathname;
-        if (req.method === 'OPTIONS') {
-            res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' });
+        try {
+            handleRequest(req, res);
+        } catch (e) {
+            // Nenhuma requisição derruba o app.
+            if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end('500');
+            if (IS_DESKTOP) log('erro na requisição:', e.message); else console.error(e);
+        }
+    });
+}
+
+function handleRequest(req, res) {
+        if (CHECK_HOST && !LOOPBACK_HOST.test(req.headers.host || '')) {
+            res.writeHead(421, { 'Content-Type': 'text/plain; charset=utf-8' });
+            return res.end('421');
+        }
+        let urlPath;
+        try {
+            urlPath = new URL(req.url, 'http://localhost').pathname;
+        } catch {
+            res.writeHead(400);
             return res.end();
         }
-        if (urlPath.startsWith(ADDON_PREFIX + '/')) return serveAddon(urlPath, res);
+        const isAddon = urlPath.startsWith(ADDON_PREFIX + '/');
+        if (req.method === 'OPTIONS') {
+            // Pré-requisição CORS: só o addon é público para outros sites.
+            res.writeHead(204, isAddon ? { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' } : {});
+            return res.end();
+        }
+        if (isAddon) return serveAddon(urlPath, res);
         if (urlPath === '/app-info.json') {
             // Parte da configuração vem de public/app-info.json (o mesmo arquivo que a Vercel serve).
             const base = appConfig();
@@ -160,6 +207,7 @@ function createServer() {
             return res.end();
         }
         if (urlPath === '/bye' && req.method === 'POST') {
+            if (!sameOriginOnly(req)) return sendJSON(res, 403, { err: 'forbidden' }); // outro site não fecha o app
             byeAt = Date.now();
             res.writeHead(204);
             return res.end();
@@ -176,7 +224,6 @@ function createServer() {
         }
         if (urlPath === '/download/VPlus.exe' && !IS_DESKTOP) return serveDownload(res);
         serveStatic(urlPath, res);
-    });
 }
 
 function appConfig() {
@@ -621,7 +668,7 @@ if (IS_DESKTOP) {
     process.on('uncaughtException', (e) => { log('erro fatal:', e.stack || e.message); process.exit(1); });
     runDesktop();
 } else {
-    createServer().listen(PORT, () => {
+    createServer().listen(PORT, process.env.HOST || '127.0.0.1', () => {
         console.log(`V+ rodando em http://localhost:${PORT}`);
         console.log(`Addon demo:   http://localhost:${PORT}${ADDON_PREFIX}/manifest.json`);
         console.log(`Instalador:   http://localhost:${PORT}/download/VPlus.exe`);

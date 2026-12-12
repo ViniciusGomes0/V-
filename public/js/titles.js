@@ -119,7 +119,8 @@ async function flush() {
  * ({ id, type, name, poster, releaseInfo }), com ids do IMDb.
  */
 export async function searchLocalized(query) {
-    const q = query.replace(/["\\]/g, ' ').trim();
+    // O texto vai dentro de uma string SPARQL: tira aspas, barras e caracteres de controle e limita o tamanho.
+    const q = query.replace(/["\\\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100);
     if (!q) return [];
     const rows = await sparql(`
         SELECT ?imdb ?label ?en ?cls ?year ?ord WHERE {

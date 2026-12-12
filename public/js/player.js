@@ -7,7 +7,8 @@ import { controlsMarkup, setupControls } from './player-controls.js';
 import { t, lang as uiLang } from './i18n.js';
 import { displayName } from './titles.js';
 
-const HLS_JS_URL = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';
+// hls.js 1.7.5 copiado do npm (integridade sha512 conferida) para não depender de CDN externo.
+const HLS_JS_URL = '/vendor/hls-1.7.5.min.js';
 const PROGRESS_INTERVAL_MS = 5000;
 const PREFERRED_LANGS = { 'pt-BR': ['pob', 'por', 'pt-br', 'pt', 'eng', 'en', 'spa', 'es'], en: ['eng', 'en', 'por', 'pob', 'pt', 'spa', 'es'], es: ['spa', 'es', 'eng', 'en', 'por', 'pob', 'pt'] }[uiLang] || ['eng', 'en'];
 

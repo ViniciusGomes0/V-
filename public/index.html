@@ -3,6 +3,9 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <!-- Só scripts do próprio V+ rodam. Imagens, vídeos e addons podem vir de qualquer https
+         (cada usuário instala os addons que quiser), mas nunca código. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: http: blob:; connect-src 'self' https: http:; frame-src https:; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
     <title>V+</title>
     <meta name="description" content="Catálogos, busca e player compatíveis com addons do Stremio.">
     <meta name="theme-color" content="#0e0c14">
