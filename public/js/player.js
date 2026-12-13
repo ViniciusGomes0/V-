@@ -215,11 +215,19 @@ export function mountPlayer(root, payload, store) {
     let lastTime = -1;
     let lastMove = Date.now();
     let recoveries = 0;
+    let lastBufEnd = 0;
+    const bufferedEnd = () => {
+        for (let i = 0; i < video.buffered.length; i++) {
+            if (video.buffered.start(i) <= video.currentTime + 0.5 && video.buffered.end(i) >= video.currentTime) return video.buffered.end(i);
+        }
+        return video.currentTime;
+    };
     const stallTimer = setInterval(() => {
         if (destroyed || !mediaUrl || video.paused || video.ended || video.seeking) return;
         if (video.currentTime !== lastTime) {
             lastTime = video.currentTime;
             lastMove = Date.now();
+            lastBufEnd = bufferedEnd();
             if (video.readyState >= 3) recoveries = 0;
             return;
         }
@@ -233,14 +241,95 @@ export function mountPlayer(root, payload, store) {
                 return;
             }
         }
+        // 2) ainda está chegando dados (fonte só lenta): não derruba o que já baixou, só espera.
+        //    Recarregar aqui deixava a tela preta e voltava ao zero do buffer a cada 8 s.
+        const bufEnd = bufferedEnd();
+        const arriving = bufEnd > lastBufEnd + 0.5;
+        lastBufEnd = bufEnd;
+        if (arriving || hls) {
+            if (hls) { recoveries++; recoverStream(); }
+            return;
+        }
         if (recoveries >= MAX_RECOVERIES) {
-            flash(t('player.errNetwork'));
+            switchSource('dead');
             return;
         }
         recoveries++;
         recoverStream();
     }, 1000);
     cleanups.push(() => clearInterval(stallTimer));
+
+    // ---------- fonte lenta: troca sozinho para outra do mesmo addon ----------
+    // Conta as paradas para carregar depois que o vídeo começou. Se travar demais
+    // (3 vezes ou 20 s parado em 2 min) ou demorar 25 s para começar, procura outra
+    // fonte do mesmo addon (de preferência mais leve) e continua no mesmo ponto.
+    const tried = new Set([...(payload.tried || []), stream.url || stream.infoHash || ''].filter(Boolean));
+    let stalls = [];          // [{ at, ms }]
+    let waitingSince = 0;
+    let everPlayed = false;
+    let switching = false;
+    video.addEventListener('waiting', () => { if (everPlayed && !video.seeking) waitingSince = Date.now(); });
+    video.addEventListener('playing', () => {
+        everPlayed = true;
+        if (!waitingSince) return;
+        const ms = Date.now() - waitingSince;
+        waitingSince = 0;
+        if (ms < 1500) return;
+        const now = Date.now();
+        stalls = [...stalls.filter((x) => now - x.at < 120000), { at: now, ms }];
+        const total = stalls.reduce((n, x) => n + x.ms, 0);
+        if (stalls.length >= 3 || total >= 20000) switchSource('slow');
+    });
+    // Antes de começar: só desiste se a fonte ficar 30 s sem dar sinal de vida
+    // (metadados, primeiro quadro). Servidor que acorda devagar mas responde não é descartado.
+    let lastSign = Date.now();
+    ['loadedmetadata', 'loadeddata', 'canplay', 'seeked'].forEach((ev) => video.addEventListener(ev, () => { lastSign = Date.now(); }));
+    const slowCheck = setInterval(() => {
+        if (destroyed || switching || (video.paused && everPlayed)) return;
+        // torrent demora para achar peers: aí só conta depois que começou
+        if (!everPlayed && kind === 'url' && mediaUrl && Date.now() - lastSign > 30000) switchSource('slow');
+        else if (waitingSince && Date.now() - waitingSince > 20000) switchSource('slow');
+    }, 2000);
+    cleanups.push(() => clearInterval(slowCheck));
+
+    const QUALITY_RANK = (s) => {
+        const txt = `${s.name || ''} ${s.title || s.description || ''} ${s.behaviorHints?.filename || ''}`.toLowerCase();
+        if (/2160p|4k|uhd/.test(txt)) return 4;
+        if (/1080p/.test(txt)) return 3;
+        if (/720p/.test(txt)) return 2;
+        if (/480p|sd\b/.test(txt)) return 1;
+        return 2.5;
+    };
+
+    async function switchSource(reason, onNoAlt) {
+        if (switching || destroyed) return;
+        switching = true;
+        const addon = store.getState().ctx.addons.find((a) => a.transportUrl === transportUrl);
+        let candidates = [];
+        if (addon) {
+            const resp = await fetchResource(addon, 'stream', preview.type, videoId).catch(() => null);
+            const online = store.getState().server.status === 'online';
+            const cur = QUALITY_RANK(stream);
+            candidates = (Array.isArray(resp?.streams) ? resp.streams : [])
+                .filter((s) => !tried.has(s.url || s.infoHash || '') && ['url', 'torrent'].includes(streamKind(s)) && (streamKind(s) !== 'torrent' || online))
+                .map((s, i) => ({ s, i, score: (s.behaviorHints?.notWebReady ? 10 : 0) + (QUALITY_RANK(s) < cur ? 0 : QUALITY_RANK(s) === cur ? 1 : 2) }))
+                .sort((a, b) => a.score - b.score || a.i - b.i)
+                .map((x) => x.s);
+        }
+        if (destroyed) return;
+        const alt = candidates[0];
+        if (!alt) {
+            switching = false;
+            stalls = [];
+            if (onNoAlt) onNoAlt();
+            else flash(t(reason === 'dead' ? 'player.errNetwork' : 'player.slowNoAlt'));
+            return;
+        }
+        flash(t('player.slowSwitch', { s: alt.name || addonName || '' }));
+        saveProgress(true);
+        const nextPayload = { ...payload, stream: alt, tried: [...tried, alt.url || alt.infoHash].filter(Boolean) };
+        setTimeout(() => { if (!destroyed) location.replace(`#/player?p=${encodePayload(nextPayload)}`); }, 900);
+    }
 
     function recoverStream() {
         const at = video.currentTime;
@@ -266,7 +355,9 @@ export function mountPlayer(root, payload, store) {
             return;
         }
         const code = video.error?.code;
-        onFatal(new Error({ 2: t('player.errNetwork'), 3: t('player.errDecode'), 4: t('player.errFormat') }[code] || t('player.errUnknown')));
+        const err = new Error({ 2: t('player.errNetwork'), 3: t('player.errDecode'), 4: t('player.errFormat') }[code] || t('player.errUnknown'));
+        if (code === 2 && !switching) { switchSource('dead', () => onFatal(err)); return; }
+        onFatal(err);
     });
 
     // Progresso → biblioteca (como o core atualiza LibraryItem.state durante o play)
