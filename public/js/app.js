@@ -207,7 +207,7 @@ async function resumeItem(id, btn) {
 
     // Mesmo vídeo de onde parou, com a fonte salva: toca direto.
     if (src?.stream && src.videoId === videoId && playable(streamKind(src.stream), serverOnline)) {
-        if (type !== 'movie' && !base.next) base.next = await findNext(item).catch(() => undefined);
+        if (type !== 'movie' && !base.next) base.next = await findNextEpisode(store.getState(), type, id, videoId).catch(() => undefined);
         location.hash = href.player({ ...base, stream: src.stream, addonName: src.addonName, transportUrl: src.transportUrl });
         return;
     }
@@ -218,11 +218,12 @@ async function resumeItem(id, btn) {
     try {
         const [found, next] = await Promise.all([
             findStream(type, videoId, src?.transportUrl, src?.videoId === videoId ? null : src?.stream, serverOnline),
-            type !== 'movie' && !base.next ? findNext(item).catch(() => undefined) : base.next
+            type !== 'movie' && !base.next ? findNextEpisode(store.getState(), type, id, videoId).catch(() => undefined) : base.next
         ]);
         if (!found) throw new Error('none');
         location.hash = href.player({ ...base, next, stream: found.stream, addonName: found.addon.manifest.name, transportUrl: found.addon.transportUrl });
-    } catch {
+    } catch (e) {
+        console.warn('continuar assistindo: sem fonte', e);
         toast(t('continue.noStreamAny'));
         location.hash = detailHref;
     } finally {
