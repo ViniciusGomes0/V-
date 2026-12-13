@@ -259,39 +259,18 @@ export function mountPlayer(root, payload, store) {
     }, 1000);
     cleanups.push(() => clearInterval(stallTimer));
 
-    // ---------- fonte lenta: troca sozinho para outra do mesmo addon ----------
-    // Conta as paradas para carregar depois que o vídeo começou. Se travar demais
-    // (3 vezes ou 20 s parado em 2 min) ou demorar 25 s para começar, procura outra
-    // fonte do mesmo addon (de preferência mais leve) e continua no mesmo ponto.
-    const tried = new Set([...(payload.tried || []), stream.url || stream.infoHash || ''].filter(Boolean));
-    let stalls = [];          // [{ at, ms }]
-    let waitingSince = 0;
-    let everPlayed = false;
-    let switching = false;
-    video.addEventListener('waiting', () => { if (everPlayed && !video.seeking) waitingSince = Date.now(); });
-    video.addEventListener('playing', () => {
-        everPlayed = true;
-        if (!waitingSince) return;
-        const ms = Date.now() - waitingSince;
-        waitingSince = 0;
-        if (ms < 1500) return;
-        const now = Date.now();
-        stalls = [...stalls.filter((x) => now - x.at < 120000), { at: now, ms }];
-        const total = stalls.reduce((n, x) => n + x.ms, 0);
-        if (stalls.length >= 3 || total >= 20000) switchSource('slow');
-    });
-    // Antes de começar: só desiste se a fonte ficar 30 s sem dar sinal de vida
-    // (metadados, primeiro quadro). Servidor que acorda devagar mas responde não é descartado.
-    let lastSign = Date.now();
-    ['loadedmetadata', 'loadeddata', 'canplay', 'seeked'].forEach((ev) => video.addEventListener(ev, () => { lastSign = Date.now(); }));
-    const slowCheck = setInterval(() => {
-        if (destroyed || switching || (video.paused && everPlayed)) return;
-        // torrent demora para achar peers: aí só conta depois que começou
-        if (!everPlayed && kind === 'url' && mediaUrl && Date.now() - lastSign > 30000) switchSource('slow');
-        else if (waitingSince && Date.now() - waitingSince > 20000) switchSource('slow');
-    }, 2000);
-    cleanups.push(() => clearInterval(slowCheck));
-
+    // ---------- fonte lenta: corrida entre fontes ----------
+    // A lista de outras fontes do mesmo addon é buscada já na abertura. Se o vídeo não
+    // começar em RACE_AFTER_MS (ou parar para carregar por esse tempo), até MAX_RACERS
+    // fontes são abertas escondidas, em paralelo, já no ponto certo; a primeira que tiver
+    // imagem pronta ganha e o player troca para ela na hora. Se a atual responder antes,
+    // a corrida é cancelada.
+    const RACE_AFTER_MS = 4000;
+    const MAX_RACERS = 3;
+    const HARD_SWITCH_MS = 20000;
+    const keyOf = (s) => s.url || s.infoHash || '';
+    const tried = new Set([...(payload.tried || []), keyOf(stream)].filter(Boolean));
+    const isOnline = () => store.getState().server.status === 'online';
     const QUALITY_RANK = (s) => {
         const txt = `${s.name || ''} ${s.title || s.description || ''} ${s.behaviorHints?.filename || ''}`.toLowerCase();
         if (/2160p|4k|uhd/.test(txt)) return 4;
@@ -300,35 +279,145 @@ export function mountPlayer(root, payload, store) {
         if (/480p|sd\b/.test(txt)) return 1;
         return 2.5;
     };
+    const AUDIO = (s) => {
+        const txt = `${s.name || ''} ${s.title || s.description || ''}`.toLowerCase();
+        return /dual|multi/.test(txt) ? 'dual' : /dublad|dubbed|\bdub\b/.test(txt) ? 'dub' : /legendad|subbed|\bleg\b/.test(txt) ? 'leg' : '';
+    };
+    let altsPromise = null;
+    const getAlts = () => (altsPromise ??= (async () => {
+        const addon = store.getState().ctx.addons.find((a) => a.transportUrl === transportUrl);
+        if (!addon) return [];
+        const resp = await fetchResource(addon, 'stream', preview.type, videoId).catch(() => null);
+        const cur = QUALITY_RANK(stream);
+        const audio = AUDIO(stream);
+        return (Array.isArray(resp?.streams) ? resp.streams : [])
+            .filter((s) => keyOf(s) && keyOf(s) !== keyOf(stream) && ['url', 'torrent'].includes(streamKind(s)))
+            .map((s, i) => {
+                const r = QUALITY_RANK(s);
+                // mesmo áudio (dublado/legendado) primeiro; depois as que tocam direto; depois
+                // qualidade igual ou um pouco menor (mais leve), e só por último maior
+                const score = (AUDIO(s) !== audio ? 100 : 0) + (s.behaviorHints?.notWebReady ? 10 : 0) + (r <= cur ? cur - r : 5 + r - cur);
+                return { s, i, score };
+            })
+            .sort((x, y) => x.score - y.score || x.i - y.i)
+            .map((x) => x.s);
+    })());
+    if (transportUrl) getAlts();
+    const freshAlts = async () => (await getAlts()).filter((s) => !tried.has(keyOf(s)) && (streamKind(s) !== 'torrent' || isOnline()));
+
+    const mountedAt = Date.now();
+    let stalls = [];          // [{ at, ms }]
+    let waitingSince = 0;
+    let everPlayed = false;
+    let switching = false;
+    let lastSign = Date.now();
+    ['loadedmetadata', 'loadeddata', 'canplay', 'seeked'].forEach((ev) => video.addEventListener(ev, () => { lastSign = Date.now(); }));
+    video.addEventListener('waiting', () => { if (everPlayed && !video.seeking) waitingSince = Date.now(); });
+    video.addEventListener('playing', () => {
+        everPlayed = true;
+        stopRace();
+        if (!waitingSince) return;
+        const ms = Date.now() - waitingSince;
+        waitingSince = 0;
+        if (ms < 1500) return;
+        const now = Date.now();
+        stalls = [...stalls.filter((x) => now - x.at < 120000), { at: now, ms }];
+        const total = stalls.reduce((n, x) => n + x.ms, 0);
+        if (stalls.length >= 3 || total >= 15000) switchSource('slow');
+    });
+
+    /** Ponto onde o vídeo deve continuar (posição atual, ou onde parou da última vez). */
+    const targetTime = () => {
+        if (everPlayed || video.currentTime > 1) return video.currentTime;
+        if (payload.startAt > 0) return payload.startAt;
+        const item = store.getState().ctx.library[preview.id];
+        return item && item.videoId === videoId && item.timeOffset > 5 ? item.timeOffset : 0;
+    };
+
+    let racers = [];
+    let racing = false;
+    function stopRace() {
+        racing = false;
+        racers.forEach(({ v }) => { v.removeAttribute('src'); v.load(); });
+        racers = [];
+    }
+    cleanups.push(stopRace);
+    async function startRace() {
+        if (racing || switching || destroyed) return;
+        racing = true;
+        const alts = (await freshAlts())
+            .filter((s) => streamKind(s) === 'url' && !s.behaviorHints?.notWebReady && safeUrl(s.url) && !isHlsUrl(s.url))
+            .slice(0, MAX_RACERS);
+        if (!racing || destroyed || switching) return;
+        if (!alts.length) return; // nada para testar: os prazos normais continuam valendo
+        const at = targetTime();
+        racers = alts.map((s) => {
+            const v = document.createElement('video');
+            v.muted = true;
+            v.preload = 'auto';
+            const direct = safeUrl(s.url);
+            let positioned = !(at > 0);
+            v.addEventListener('loadedmetadata', () => {
+                if (at > 0 && at < v.duration - 10) v.currentTime = at; else positioned = true;
+            }, { once: true });
+            const check = () => {
+                if (v.seeking) return;
+                if (!positioned && Math.abs(v.currentTime - at) < 2) positioned = true;
+                if (racing && positioned && v.readyState >= 3) {
+                    stopRace();
+                    goTo(s, 'slow', at);
+                }
+            };
+            ['canplay', 'seeked', 'progress'].forEach((ev) => v.addEventListener(ev, check));
+            v.src = s.behaviorHints?.proxyHeaders && isOnline() ? proxiedUrl(serverUrl, direct, s.behaviorHints.proxyHeaders) : direct;
+            return { v, s };
+        });
+    }
+
+    const slowCheck = setInterval(() => {
+        if (destroyed || switching || !mediaUrl) return;
+        const ready = video.readyState >= 3;
+        if (!everPlayed) {
+            if (ready || video.paused && video.currentTime > 0) { stopRace(); return; }
+            // antes de começar (torrent precisa de tempo para achar peers: aí não corre)
+            if (kind !== 'url') return;
+            if (Date.now() - mountedAt > RACE_AFTER_MS) startRace();
+            if (Date.now() - lastSign > HARD_SWITCH_MS) switchSource('slow');
+        } else if (waitingSince && !video.paused) {
+            const ms = Date.now() - waitingSince;
+            if (ms > RACE_AFTER_MS) startRace();
+            if (ms > HARD_SWITCH_MS) switchSource('slow');
+        } else if (racing) {
+            stopRace();
+        }
+    }, 1000);
+    cleanups.push(() => clearInterval(slowCheck));
+
+    function goTo(alt, reason, at = targetTime()) {
+        if (switching || destroyed) return;
+        switching = true;
+        stopRace();
+        flash(t('player.slowSwitch', { s: alt.name || addonName || '' }));
+        saveProgress(true);
+        const nextPayload = { ...payload, stream: alt, startAt: at > 0 ? at : undefined, tried: [...tried, keyOf(alt)].filter(Boolean) };
+        setTimeout(() => { if (!destroyed) location.replace(`#/player?p=${encodePayload(nextPayload)}`); }, 300);
+    }
 
     async function switchSource(reason, onNoAlt) {
         if (switching || destroyed) return;
         switching = true;
-        const addon = store.getState().ctx.addons.find((a) => a.transportUrl === transportUrl);
-        let candidates = [];
-        if (addon) {
-            const resp = await fetchResource(addon, 'stream', preview.type, videoId).catch(() => null);
-            const online = store.getState().server.status === 'online';
-            const cur = QUALITY_RANK(stream);
-            candidates = (Array.isArray(resp?.streams) ? resp.streams : [])
-                .filter((s) => !tried.has(s.url || s.infoHash || '') && ['url', 'torrent'].includes(streamKind(s)) && (streamKind(s) !== 'torrent' || online))
-                .map((s, i) => ({ s, i, score: (s.behaviorHints?.notWebReady ? 10 : 0) + (QUALITY_RANK(s) < cur ? 0 : QUALITY_RANK(s) === cur ? 1 : 2) }))
-                .sort((a, b) => a.score - b.score || a.i - b.i)
-                .map((x) => x.s);
-        }
+        const alts = await freshAlts().catch(() => []);
         if (destroyed) return;
-        const alt = candidates[0];
-        if (!alt) {
-            switching = false;
+        switching = false;
+        if (!alts[0]) {
             stalls = [];
+            lastSign = Date.now();
+            if (waitingSince) waitingSince = Date.now();
             if (onNoAlt) onNoAlt();
             else flash(t(reason === 'dead' ? 'player.errNetwork' : 'player.slowNoAlt'));
             return;
         }
-        flash(t('player.slowSwitch', { s: alt.name || addonName || '' }));
-        saveProgress(true);
-        const nextPayload = { ...payload, stream: alt, tried: [...tried, alt.url || alt.infoHash].filter(Boolean) };
-        setTimeout(() => { if (!destroyed) location.replace(`#/player?p=${encodePayload(nextPayload)}`); }, 900);
+        goTo(alts[0], reason);
     }
 
     function recoverStream() {
@@ -502,9 +591,10 @@ export function mountPlayer(root, payload, store) {
     // Retomar de onde parou
     video.addEventListener('loadedmetadata', () => {
         const item = store.getState().ctx.library[preview.id];
-        if (item && item.videoId === videoId && item.timeOffset > 5 && item.timeOffset < video.duration - 10) {
-            video.currentTime = item.timeOffset;
-            flash(t('player.resuming', { t: formatTime(item.timeOffset) }));
+        const at = payload.startAt > 0 ? payload.startAt : item && item.videoId === videoId ? item.timeOffset : 0;
+        if (at > 5 && at < video.duration - 10) {
+            video.currentTime = at;
+            flash(t('player.resuming', { t: formatTime(at) }));
         }
     }, { once: true });
 
