@@ -138,6 +138,39 @@ O botão **"Instale nosso app"** (no celular aparece como **"Instalar"**) se ada
 Arquivos: `public/manifest.webmanifest`, `public/sw.js` (rede primeiro: cada deploy chega na hora;
 sem internet, abre a cópia guardada) e os ícones `icon-maskable-512.png` e `apple-touch-icon.png`.
 
+## Na TV box (BTV, Android TV)
+
+O app **V+ TV** (`tv-app/`) é um APK de ~30 KB que abre o site em tela cheia, já no **modo TV**:
+tudo pelo controle remoto, sem mouse. Como ele só abre o site, cada deploy na Vercel chega na TV na hora.
+Só é preciso gerar um APK novo se mudar o código Android (`tv-app/`).
+
+**Instalar na TV (Downloader):** abra o Downloader, digite `vplus-sage.vercel.app/tv` e confirme.
+Na primeira vez, a TV pede para permitir que o Downloader instale apps: aceite e escolha **Instalar**.
+O V+ TV aparece na tela inicial da TV, com banner próprio.
+
+**Controle remoto:** setas andam pelas capas, botões e episódios; OK abre; Voltar sobe um nível
+(player → título → lista → Início → sair). No player: ←/→ voltam/avançam 10 s, OK pausa, ↑/↓ mostram a barra,
+Voltar esconde a barra e, de novo, sai do vídeo. Os botões de mídia do controle (play/pause, avançar, voltar) também funcionam.
+Num campo de texto (busca, código de acesso), OK abre o teclado da TV.
+
+**Testar no PC:** abra o site com `?tv=1` (ex.: `http://localhost:4170/?tv=1`) e use as setas, Enter e Esc. `?tv=0` desliga.
+
+**Gerar o APK:**
+
+```powershell
+node tools/build-tv.js          # mesma versão
+node tools/build-tv.js 1.0.1    # versão nova (o número tem que subir a cada APK publicado)
+```
+
+Precisa do JDK 17+ e do Android SDK (`platforms/android-35` e `build-tools/35.0.0`) em
+`%LOCALAPPDATA%\Android\Sdk`; não usa Gradle. O APK sai em `dist/VPlusTV.apk` e em `public/app/VPlusTV.apk`
+(é esse que a Vercel serve em `/tv`). Faça commit e push do `public/app/VPlusTV.apk` para publicar.
+
+> **Guarde uma cópia de `.local/vplus-tv.keystore` e `.local/vplus-tv-keystore.txt`.** É a chave que assina o app.
+> Sem ela, a TV recusa instalar a atualização por cima, e quem já tem o app precisa desinstalar e instalar de novo.
+
+O endereço que o app abre fica em `tv-app/res/values/strings.xml` (`site_url`). Se o domínio mudar, troque ali e gere o APK de novo.
+
 ## Atualização automática do app
 
 O app instalado procura atualizações no GitHub (`repo` e `branch` em `public/app-info.json`):

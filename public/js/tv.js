@@ -233,7 +233,20 @@ function setup() {
     });
 
     // ---------- foco ao trocar de tela ----------
-    const memory = new Map(); // hash → chave do item que estava focado
+    const memory = new Map(); // hash → { key, y }: item que estava focado e sua altura na página
+
+    // O mesmo filme pode estar em várias fileiras: fica com o que está mais perto de onde era.
+    function findSame(key, y, root) {
+        let winner = null;
+        let bestD = Infinity;
+        for (const el of root.querySelectorAll(key)) {
+            if (!usable(el)) continue;
+            const d = Math.abs(boxOf(el).getBoundingClientRect().top + window.scrollY - y);
+            if (d < bestD) { bestD = d; winner = el; }
+        }
+        return winner;
+    }
+    const docY = (el) => boxOf(el).getBoundingClientRect().top + window.scrollY;
     let currentHash = location.hash || '#/';
 
     // Título + episódio: trocar de episódio não é trocar de tela (o foco fica onde está).
@@ -243,15 +256,16 @@ function setup() {
         const prevHash = currentHash;
         currentHash = location.hash || '#/';
         if (screenOf(prevHash) === screenOf(currentHash)) return;
-        if (lastFocused?.isConnected && view.contains(lastFocused)) memory.set(prevHash, keyOf(lastFocused));
+        if (lastFocused?.isConnected && view.contains(lastFocused)) memory.set(prevHash, { key: keyOf(lastFocused), y: docY(lastFocused) });
         const name = routeName(currentHash);
         if (['board', 'search', 'library', 'addons'].includes(name)) listHash = currentHash;
         lastFocused = null;
         lastRect = null;
         // Este listener roda antes de a tela nova ser desenhada: o foco ainda está na tela antiga.
         autoFocused = document.activeElement;
-        wanted = name === 'player' ? null : { key: memory.get(currentHash) || null, until: Date.now() + 5000 };
-        if (wanted) queueMicrotask(placeFocus);
+        const saved = memory.get(currentHash);
+        wanted = name === 'player' ? null : { key: saved?.key || null, y: saved?.y || 0, until: Date.now() + 5000 };
+        if (wanted) setTimeout(placeFocus, 0); // depois de o app desenhar a tela nova
     });
 
     // Coloca o foco na tela nova; se o item lembrado ainda não carregou, tenta de novo a cada mudança.
@@ -260,8 +274,8 @@ function setup() {
         const act = document.activeElement;
         const userMoved = act && act !== document.body && act !== autoFocused && view.contains(act);
         if (userMoved || Date.now() > wanted.until) { wanted = null; return; }
-        const remembered = wanted.key && view.querySelector(wanted.key);
-        if (remembered && usable(remembered)) {
+        const remembered = wanted.key && findSame(wanted.key, wanted.y, view);
+        if (remembered) {
             focusEl(remembered);
             wanted = null;
             return;
@@ -280,8 +294,8 @@ function setup() {
         if (act && act !== document.body && act.isConnected) return;
         if (!lastFocused || lastFocused.isConnected) return;
         const key = keyOf(lastFocused);
-        const same = key && scope().querySelector(key);
-        if (same && usable(same)) { same.focus({ preventScroll: true }); remember(same); return; }
+        const same = key && lastRect && findSame(key, lastRect.top + window.scrollY, scope());
+        if (same) { same.focus({ preventScroll: true }); remember(same); return; }
         if (lastRect) {
             const list = candidates();
             let el = null;
@@ -301,8 +315,8 @@ function setup() {
         scheduled = true;
         requestAnimationFrame(() => {
             scheduled = false;
-            recoverFocus();
-            placeFocus();
+            if (wanted) placeFocus(); // tela nova ainda montando
+            else recoverFocus();
         });
     }).observe(document.body, { childList: true, subtree: true });
 
