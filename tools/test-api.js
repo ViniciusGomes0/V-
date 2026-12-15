@@ -1,0 +1,273 @@
+#!/usr/bin/env node
+// Teste de ponta a ponta da API de login (banco PostgreSQL em memória via PGlite).
+//   node tools/test-api.js
+
+const http = require('http');
+const assert = require('assert/strict');
+const crypto = require('crypto');
+
+process.env.APP_SECRET = crypto.randomBytes(32).toString('base64url');
+process.env.ADMIN_TOTP_SECRET = 'JBSWY3DPEHPK3PXP';
+const S = require('../api/_lib/security');
+const ADMIN_PASSWORD = 'senha-de-teste-123';
+process.env.ADMIN_PASSWORD_HASH = S.hashPassword(ADMIN_PASSWORD);
+
+let passed = 0;
+const results = [];
+async function test(name, fn) {
+    try { await fn(); passed++; results.push(`  ok   ${name}`); }
+    catch (e) { results.push(`  FAIL ${name}\n       ${e.message.split('\n').join('\n       ')}`); process.exitCode = 1; }
+}
+
+(async () => {
+    const db = require('../api/_lib/db');
+    const { PGlite } = require('@electric-sql/pglite');
+    const pg = new PGlite();
+    db.setDb(pg);
+    const api = require('../api/index');
+
+    const server = http.createServer((req, res) => {
+        const u = new URL(req.url, 'http://x');
+        req.url = `/api/index?r=${encodeURIComponent(u.pathname.replace(/^\/api\//, ''))}`;
+        api(req, res);
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+
+    async function call(method, path, { body, token, cookie, headers = {}, raw } = {}) {
+        const h = { ...headers };
+        if (body !== undefined || raw !== undefined) h['Content-Type'] ??= 'application/json';
+        if (token) h.Authorization = `Bearer ${token}`;
+        if (cookie) h.Cookie = cookie;
+        const r = await fetch(base + path, { method, headers: h, body: raw ?? (body === undefined ? undefined : JSON.stringify(body)) });
+        const text = await r.text();
+        let json = null;
+        try { json = JSON.parse(text); } catch { /* sem corpo */ }
+        return { status: r.status, json, headers: r.headers };
+    }
+    const dev = () => crypto.randomBytes(18).toString('base64url');
+    const otp = () => S.totp(process.env.ADMIN_TOTP_SECRET);
+
+    // ---------- admin ----------
+    let cookie;
+    await test('admin: rotas protegidas recusam quem não entrou', async () => {
+        assert.equal((await call('GET', '/api/admin/stats')).status, 401);
+        assert.equal((await call('GET', '/api/admin/users')).status, 401);
+        assert.equal((await call('POST', '/api/admin/users', { body: { label: 'x' } })).status, 401);
+    });
+    await test('admin: senha errada e 2FA errado são recusados', async () => {
+        assert.equal((await call('POST', '/api/admin/login', { body: { password: 'errada', otp: otp() } })).status, 401);
+        assert.equal((await call('POST', '/api/admin/login', { body: { password: ADMIN_PASSWORD, otp: '000000' } })).status, 401);
+    });
+    await test('admin: senha + 2FA corretos geram cookie HttpOnly/SameSite=Strict', async () => {
+        const r = await call('POST', '/api/admin/login', { body: { password: ADMIN_PASSWORD, otp: otp() } });
+        assert.equal(r.status, 200);
+        const sc = r.headers.get('set-cookie');
+        assert.match(sc, /HttpOnly/); assert.match(sc, /SameSite=Strict/); assert.match(sc, /Path=\/api\/admin/);
+        cookie = sc.split(';')[0];
+    });
+    await test('admin: cookie adulterado é recusado', async () => {
+        const bad = cookie.replace(/.$/, (c) => (c === 'A' ? 'B' : 'A'));
+        assert.equal((await call('GET', '/api/admin/stats', { cookie: bad })).status, 401);
+    });
+    await test('admin: POST que não é JSON (formulário de outro site) é recusado', async () => {
+        const r = await call('POST', '/api/admin/users', { cookie, raw: 'label=x', headers: { 'Content-Type': 'text/plain' } });
+        assert.equal(r.status, 415);
+    });
+    await test('admin: rotas do painel não liberam CORS', async () => {
+        const r = await call('GET', '/api/admin/stats', { cookie, headers: { Origin: 'https://evil.example' } });
+        assert.equal(r.status, 200);
+        assert.equal(r.headers.get('access-control-allow-origin'), null);
+    });
+
+    // ---------- criação ----------
+    let u1, code1;
+    await test('admin: cria usuário e devolve o código uma única vez', async () => {
+        const r = await call('POST', '/api/admin/users', { cookie, body: { label: 'João (teste)', maxDevices: 2 } });
+        assert.equal(r.status, 201);
+        assert.match(r.json.code, /^VP-[A-HJ-NP-Z2-9]{4}(-[A-HJ-NP-Z2-9]{4}){3}$/);
+        u1 = r.json.user; code1 = r.json.code;
+        assert.equal(u1.codeHint, code1.slice(-4));
+        const list = await call('GET', '/api/admin/users', { cookie });
+        assert.ok(!JSON.stringify(list.json).includes(code1.replace(/-/g, '').slice(2, 14)), 'listagem não pode expor o código');
+    });
+    await test('banco: o código não é guardado em texto puro', async () => {
+        const { rows } = await pg.query('select code_hash from users where id = $1', [u1.id]);
+        assert.equal(rows[0].code_hash, S.sha256(S.normalizeCode(code1)));
+        assert.ok(!rows[0].code_hash.includes(code1.slice(3, 7)));
+    });
+    await test('admin: valida entradas (nome vazio, limite fora da faixa)', async () => {
+        assert.equal((await call('POST', '/api/admin/users', { cookie, body: { label: '  ' } })).status, 400);
+        assert.equal((await call('POST', '/api/admin/users', { cookie, body: { label: 'a', maxDevices: 99 } })).status, 400);
+    });
+
+    // ---------- login do usuário ----------
+    const devA = dev(), devB = dev(), devC = dev();
+    let tokenA, tokenB;
+    await test('login: código inexistente → 401 genérico', async () => {
+        const r = await call('POST', '/api/login', { body: { code: 'VP-AAAA-AAAA-AAAA-AAAA', deviceId: devA } });
+        assert.equal(r.status, 401); assert.equal(r.json.error, 'invalid_code');
+    });
+    await test('login: aceita minúsculas, espaços e sem hífens', async () => {
+        const messy = code1.toLowerCase().replace(/-/g, ' ');
+        const r = await call('POST', '/api/login', { body: { code: messy, deviceId: devA, deviceName: 'Windows · Chrome' } });
+        assert.equal(r.status, 200); assert.equal(r.json.user.label, 'João (teste)');
+        tokenA = r.json.token;
+        assert.ok(tokenA.length >= 40);
+    });
+    await test('ping: sessão válida responde e some do offline', async () => {
+        const r = await call('POST', '/api/ping', { token: tokenA, body: {} });
+        assert.equal(r.status, 200); assert.equal(r.json.ok, true);
+    });
+    await test('ping: token falso → 401', async () => {
+        assert.equal((await call('POST', '/api/ping', { token: 'x'.repeat(43), body: {} })).status, 401);
+        assert.equal((await call('POST', '/api/ping', { body: {} })).status, 401);
+    });
+    await test('painel: contadores mostram 1 aparelho / 1 usuário online', async () => {
+        const s = (await call('GET', '/api/admin/stats', { cookie })).json;
+        assert.equal(s.online_devices, 1); assert.equal(s.online_users, 1); assert.equal(s.total_users, 1);
+    });
+    await test('login: segundo aparelho entra; terceiro bate no limite de 2', async () => {
+        const b = await call('POST', '/api/login', { body: { code: code1, deviceId: devB } });
+        assert.equal(b.status, 200); tokenB = b.json.token;
+        const c = await call('POST', '/api/login', { body: { code: code1, deviceId: devC } });
+        assert.equal(c.status, 403); assert.equal(c.json.error, 'device_limit');
+    });
+    await test('login: entrar de novo no MESMO aparelho não gasta vaga e invalida o token antigo', async () => {
+        const again = await call('POST', '/api/login', { body: { code: code1, deviceId: devA } });
+        assert.equal(again.status, 200);
+        assert.equal((await call('POST', '/api/ping', { token: tokenA, body: {} })).status, 401);
+        tokenA = again.json.token;
+        assert.equal((await call('POST', '/api/ping', { token: tokenA, body: {} })).status, 200);
+    });
+    await test('painel: lista os aparelhos e permite desconectar um', async () => {
+        const sessions = (await call('GET', `/api/admin/users/${u1.id}/sessions`, { cookie })).json.sessions;
+        assert.equal(sessions.length, 2);
+        const target = sessions.find((s) => s.device_name === '') || sessions[0];
+        assert.equal((await call('POST', `/api/admin/sessions/${target.id}/revoke`, { cookie, body: {} })).status, 200);
+        const after = (await call('GET', `/api/admin/users/${u1.id}/sessions`, { cookie })).json.sessions;
+        assert.equal(after.length, 1);
+        // Reconecta o que foi derrubado para os próximos testes.
+        const r = await call('POST', '/api/login', { body: { code: code1, deviceId: devB } });
+        assert.equal(r.status, 200); tokenB = r.json.token;
+    });
+    await test('CORS: app em localhost pode chamar a API; site qualquer não', async () => {
+        const ok = await call('POST', '/api/ping', { token: tokenA, body: {}, headers: { Origin: 'http://127.0.0.1:4171' } });
+        assert.equal(ok.headers.get('access-control-allow-origin'), 'http://127.0.0.1:4171');
+        const no = await call('POST', '/api/ping', { token: tokenA, body: {}, headers: { Origin: 'https://evil.example' } });
+        assert.equal(no.headers.get('access-control-allow-origin'), null);
+        const pre = await call('OPTIONS', '/api/login', { headers: { Origin: 'http://localhost:4170' } });
+        assert.equal(pre.status, 204);
+    });
+
+    // ---------- bloqueio / validade / novo código ----------
+    await test('bloquear: derruba as sessões e impede novo login; desbloquear volta', async () => {
+        assert.equal((await call('POST', `/api/admin/users/${u1.id}/update`, { cookie, body: { blocked: true } })).status, 200);
+        assert.equal((await call('POST', '/api/ping', { token: tokenA, body: {} })).status, 401);
+        const r = await call('POST', '/api/login', { body: { code: code1, deviceId: devA } });
+        assert.equal(r.status, 403); assert.equal(r.json.error, 'blocked');
+        const s = (await call('GET', '/api/admin/stats', { cookie })).json;
+        assert.equal(s.online_devices, 0); assert.equal(s.blocked_users, 1);
+        await call('POST', `/api/admin/users/${u1.id}/update`, { cookie, body: { blocked: false } });
+        const back = await call('POST', '/api/login', { body: { code: code1, deviceId: devA } });
+        assert.equal(back.status, 200); tokenA = back.json.token;
+    });
+    await test('validade: vencido não entra; renovar +30 dias libera', async () => {
+        const c = (await call('POST', '/api/admin/users', { cookie, body: { label: 'Vencido', expiresInDays: 5 } })).json;
+        await pg.query(`update users set expires_at = now() - interval '1 day' where id = $1`, [c.user.id]);
+        const r = await call('POST', '/api/login', { body: { code: c.code, deviceId: dev() } });
+        assert.equal(r.status, 403); assert.equal(r.json.error, 'expired');
+        const upd = await call('POST', `/api/admin/users/${c.user.id}/update`, { cookie, body: { extendDays: 30 } });
+        assert.equal(upd.status, 200);
+        const days = (new Date(upd.json.user.expires_at) - Date.now()) / 86400000;
+        assert.ok(days > 29 && days < 31, `renovou ${days} dias`);
+        assert.equal((await call('POST', '/api/login', { body: { code: c.code, deviceId: dev() } })).status, 200);
+    });
+    await test('validade: sessão ativa cai quando o acesso vence', async () => {
+        const c = (await call('POST', '/api/admin/users', { cookie, body: { label: 'Vai vencer', expiresInDays: 5 } })).json;
+        const t = (await call('POST', '/api/login', { body: { code: c.code, deviceId: dev() } })).json.token;
+        assert.equal((await call('POST', '/api/ping', { token: t, body: {} })).status, 200);
+        await pg.query(`update users set expires_at = now() - interval '1 minute' where id = $1`, [c.user.id]);
+        assert.equal((await call('POST', '/api/ping', { token: t, body: {} })).status, 401);
+    });
+    await test('sessão sem sinal por 30 dias deixa de valer e libera a vaga', async () => {
+        const c = (await call('POST', '/api/admin/users', { cookie, body: { label: 'Parado', maxDevices: 1 } })).json;
+        const t = (await call('POST', '/api/login', { body: { code: c.code, deviceId: dev() } })).json.token;
+        assert.equal((await call('POST', '/api/login', { body: { code: c.code, deviceId: dev() } })).status, 403);
+        await pg.query(`update sessions set last_seen_at = now() - interval '31 days' where user_id = $1`, [c.user.id]);
+        assert.equal((await call('POST', '/api/ping', { token: t, body: {} })).status, 401);
+        assert.equal((await call('POST', '/api/login', { body: { code: c.code, deviceId: dev() } })).status, 200);
+    });
+    await test('"online" considera só quem mandou sinal nos últimos 3 minutos', async () => {
+        const mine = (await pg.query('select count(*)::int n from sessions where user_id=$1 and revoked_at is null', [u1.id])).rows[0].n;
+        assert.ok(mine >= 1);
+        const before = (await call('GET', '/api/admin/stats', { cookie })).json.online_devices;
+        await pg.query(`update sessions set last_seen_at = now() - interval '10 minutes' where user_id = $1`, [u1.id]);
+        const after = (await call('GET', '/api/admin/stats', { cookie })).json.online_devices;
+        assert.equal(before - after, mine);
+        const tp = await call('POST', '/api/ping', { token: tokenA, body: {} }); // volta a ficar online
+        assert.equal(tp.status, 200);
+    });
+    await test('novo código: o antigo morre e todos os aparelhos saem', async () => {
+        const r = await call('POST', `/api/admin/users/${u1.id}/regenerate`, { cookie, body: {} });
+        assert.equal(r.status, 200); assert.notEqual(r.json.code, code1);
+        assert.equal((await call('POST', '/api/ping', { token: tokenA, body: {} })).status, 401);
+        assert.equal((await call('POST', '/api/login', { body: { code: code1, deviceId: devA } })).status, 401);
+        const ok = await call('POST', '/api/login', { body: { code: r.json.code, deviceId: devA } });
+        assert.equal(ok.status, 200); tokenA = ok.json.token; code1 = r.json.code;
+    });
+    await test('sair: encerra só a sessão do aparelho', async () => {
+        assert.equal((await call('POST', '/api/logout', { token: tokenA, body: {} })).status, 200);
+        assert.equal((await call('POST', '/api/ping', { token: tokenA, body: {} })).status, 401);
+    });
+    await test('desconectar todos os aparelhos pelo painel', async () => {
+        const t1 = (await call('POST', '/api/login', { body: { code: code1, deviceId: devA } })).json.token;
+        const t2 = (await call('POST', '/api/login', { body: { code: code1, deviceId: devB } })).json.token;
+        assert.equal((await call('POST', `/api/admin/users/${u1.id}/logout-all`, { cookie, body: {} })).status, 200);
+        assert.equal((await call('POST', '/api/ping', { token: t1, body: {} })).status, 401);
+        assert.equal((await call('POST', '/api/ping', { token: t2, body: {} })).status, 401);
+    });
+    await test('excluir usuário apaga as sessões em cascata', async () => {
+        const c = (await call('POST', '/api/admin/users', { cookie, body: { label: 'Apagar' } })).json;
+        const t = (await call('POST', '/api/login', { body: { code: c.code, deviceId: dev() } })).json.token;
+        assert.equal((await call('POST', `/api/admin/users/${c.user.id}/delete`, { cookie, body: {} })).status, 200);
+        assert.equal((await call('POST', '/api/ping', { token: t, body: {} })).status, 401);
+        const { rows } = await pg.query('select count(*)::int n from sessions where user_id = $1', [c.user.id]);
+        assert.equal(rows[0].n, 0);
+        assert.equal((await call('POST', `/api/admin/users/${c.user.id}/delete`, { cookie, body: {} })).status, 404);
+    });
+    await test('entradas malucas não derrubam a API', async () => {
+        assert.equal((await call('POST', '/api/login', { raw: '{nao-e-json' })).status, 400);
+        assert.equal((await call('POST', '/api/login', { body: { code: code1, deviceId: 'curto' } })).status, 400);
+        assert.equal((await call('POST', '/api/login', { body: { code: { a: 1 }, deviceId: dev() } })).status, 401);
+        assert.equal((await call('GET', '/api/nada')).status, 404);
+        assert.equal((await call('POST', '/api/admin/users/abc/update', { cookie, body: {} })).status, 404);
+        assert.equal((await call('POST', `/api/admin/users/${u1.id}/update`, { cookie, body: {} })).status, 400);
+    });
+    await test('SQL injection no código/nome não passa', async () => {
+        const r = await call('POST', '/api/login', { body: { code: "' OR 1=1 --", deviceId: dev() } });
+        assert.equal(r.status, 401);
+        const c = await call('POST', '/api/admin/users', { cookie, body: { label: "Robert'); drop table users;--" } });
+        assert.equal(c.status, 201);
+        assert.equal((await call('GET', '/api/admin/users', { cookie })).status, 200);
+    });
+
+    // ---------- limite de tentativas (por último: bloqueia o IP de teste) ----------
+    await test('limite: 10 códigos errados seguidos bloqueiam o IP (429), até o código certo', async () => {
+        let last;
+        for (let i = 0; i < 12; i++) last = await call('POST', '/api/login', { body: { code: 'VP-ZZZZ-ZZZZ-ZZZZ-ZZZ' + (i % 9 + 2), deviceId: dev() } });
+        assert.equal(last.status, 429);
+        assert.equal((await call('POST', '/api/login', { body: { code: code1, deviceId: dev() } })).status, 429);
+    });
+    await test('limite: 5 tentativas erradas no admin bloqueiam o login do painel', async () => {
+        let last;
+        for (let i = 0; i < 7; i++) last = await call('POST', '/api/admin/login', { body: { password: 'errada' + i, otp: '123456' } });
+        assert.equal(last.status, 429);
+        assert.equal((await call('POST', '/api/admin/login', { body: { password: ADMIN_PASSWORD, otp: otp() } })).status, 429);
+    });
+
+    server.close();
+    console.log(results.join('\n'));
+    console.log(`\n${passed}/${results.length} testes passaram`);
+    process.exit(process.exitCode || 0);
+})().catch((e) => { console.error(e); process.exit(1); });

@@ -1,0 +1,17 @@
+{
+  "name": "vplus",
+  "version": "1.0.0",
+  "private": true,
+  "description": "V+ — site, app e API de login por código (Vercel + PostgreSQL).",
+  "scripts": {
+    "dev:api": "node tools/dev-api.js",
+    "test:api": "node tools/test-api.js",
+    "admin:setup": "node tools/admin-setup.js"
+  },
+  "dependencies": {
+    "pg": "^8.13.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.2.17"
+  }
+}

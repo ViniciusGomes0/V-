@@ -1,0 +1,256 @@
+// Login por código. Quem administra gera o código no painel (/admin/); aqui a pessoa só cola
+// o código — sem e-mail e sem senha. O app guarda um token por aparelho e manda um "sinal de
+// vida" a cada minuto, que é o que alimenta o contador de usuários online do painel.
+
+import { lang } from './i18n.js';
+
+const KEY = {
+    token: 'vplus.auth.token',
+    device: 'vplus.auth.device',
+    checked: 'vplus.auth.checked' // última vez que o servidor confirmou a sessão
+};
+const REMOTE_API = 'https://vplus-sage.vercel.app'; // o app de Windows (localhost) fala com o site publicado
+const PING_MS = 60 * 1000;
+const OFFLINE_GRACE_MS = 3 * 24 * 3600 * 1000; // sem internet, o app abre por até 3 dias desde a última confirmação
+
+const TEXT = {
+    'pt-BR': {
+        title: 'Entrar no V+',
+        sub: 'Digite o código de acesso que você recebeu.',
+        code: 'Código de acesso',
+        enter: 'Entrar',
+        entering: 'Entrando…',
+        noCode: 'Ainda não tem um código? Peça a quem te enviou o V+.',
+        logout: 'Sair',
+        invalid_code: 'Código inválido. Confira e tente de novo.',
+        blocked: 'Este acesso está bloqueado. Fale com quem te enviou o V+.',
+        expired: 'Este acesso expirou. Peça a renovação.',
+        device_limit: 'Este código já está em uso no número máximo de aparelhos. Peça para liberar um deles.',
+        rate_limited: 'Muitas tentativas. Aguarde alguns minutos.',
+        network: 'Sem conexão com o servidor. Verifique a internet.',
+        generic: 'Algo deu errado. Tente de novo.',
+        ended: 'Sua sessão foi encerrada. Entre de novo.'
+    },
+    en: {
+        title: 'Sign in to V+',
+        sub: 'Enter the access code you were given.',
+        code: 'Access code',
+        enter: 'Sign in',
+        entering: 'Signing in…',
+        noCode: "Don't have a code yet? Ask whoever sent you V+.",
+        logout: 'Sign out',
+        invalid_code: 'Invalid code. Check it and try again.',
+        blocked: 'This access is blocked. Contact whoever sent you V+.',
+        expired: 'This access has expired. Ask for a renewal.',
+        device_limit: 'This code is already in use on the maximum number of devices. Ask to free one up.',
+        rate_limited: 'Too many attempts. Wait a few minutes.',
+        network: "Can't reach the server. Check your internet.",
+        generic: 'Something went wrong. Try again.',
+        ended: 'Your session ended. Sign in again.'
+    },
+    es: {
+        title: 'Entrar a V+',
+        sub: 'Escribe el código de acceso que recibiste.',
+        code: 'Código de acceso',
+        enter: 'Entrar',
+        entering: 'Entrando…',
+        noCode: '¿Aún no tienes un código? Pídelo a quien te envió V+.',
+        logout: 'Salir',
+        invalid_code: 'Código inválido. Revísalo e inténtalo de nuevo.',
+        blocked: 'Este acceso está bloqueado. Habla con quien te envió V+.',
+        expired: 'Este acceso venció. Pide la renovación.',
+        device_limit: 'Este código ya se usa en el máximo de dispositivos. Pide que liberen uno.',
+        rate_limited: 'Demasiados intentos. Espera unos minutos.',
+        network: 'Sin conexión con el servidor. Revisa tu internet.',
+        generic: 'Algo salió mal. Inténtalo de nuevo.',
+        ended: 'Tu sesión terminó. Entra de nuevo.'
+    }
+};
+const tr = (k) => (TEXT[lang] || TEXT['pt-BR'])[k] || TEXT['pt-BR'][k];
+
+// ---------------------------------------------------------------------------
+// API
+// ---------------------------------------------------------------------------
+let apiBase = '';
+let desktop = false;
+
+async function detectBase() {
+    try {
+        const info = await (await fetch('/app-info.json', { cache: 'no-store' })).json();
+        desktop = Boolean(info.desktop);
+        apiBase = desktop ? (info.apiBase || REMOTE_API) : '';
+    } catch {
+        apiBase = '';
+    }
+}
+
+async function post(path, body, token) {
+    const res = await fetch(`${apiBase}/api/${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify(body || {})
+    });
+    let data = null;
+    try { data = await res.json(); } catch { /* sem corpo */ }
+    return { status: res.status, data };
+}
+
+// 'ok' | 'invalid' (o servidor recusou a sessão) | 'offline' (não deu para falar com ele)
+async function ping(token) {
+    try {
+        const { status } = await post('ping', {}, token);
+        if (status === 200) { localStorage.setItem(KEY.checked, String(Date.now())); return 'ok'; }
+        if (status === 401) return 'invalid';
+        return 'offline';
+    } catch {
+        return 'offline';
+    }
+}
+
+function deviceId() {
+    let id = localStorage.getItem(KEY.device);
+    if (!id || !/^[A-Za-z0-9_-]{16,64}$/.test(id)) {
+        const bytes = crypto.getRandomValues(new Uint8Array(18));
+        id = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        localStorage.setItem(KEY.device, id);
+    }
+    return id;
+}
+
+function deviceName() {
+    const ua = navigator.userAgent;
+    const os = /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : /iPhone|iPad|iPod/.test(ua) ? 'iOS'
+        : /Mac OS X/.test(ua) ? 'macOS' : /Linux/.test(ua) ? 'Linux' : 'Outro';
+    if (desktop) return `App ${os}`;
+    const browser = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Firefox\//.test(ua) ? 'Firefox'
+        : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Navegador';
+    return `${os} · ${browser}`;
+}
+
+function endSession(message) {
+    localStorage.removeItem(KEY.token);
+    localStorage.removeItem(KEY.checked);
+    if (message) sessionStorage.setItem('vplus.auth.notice', message);
+    location.reload();
+}
+
+// ---------------------------------------------------------------------------
+// Sinal de vida
+// ---------------------------------------------------------------------------
+function startHeartbeat() {
+    const beat = async () => {
+        if (document.hidden) return;
+        const token = localStorage.getItem(KEY.token);
+        if (!token) return;
+        if (await ping(token) === 'invalid') endSession('ended');
+    };
+    setInterval(beat, PING_MS);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) beat(); });
+    window.addEventListener('online', beat);
+}
+
+function wireLogout() {
+    const btn = document.getElementById('logout-btn');
+    if (!btn) return;
+    btn.textContent = tr('logout');
+    btn.hidden = false;
+    btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        const token = localStorage.getItem(KEY.token);
+        try { if (token) await post('logout', {}, token); } catch { /* sem internet: sai só neste aparelho */ }
+        endSession();
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Tela de entrada
+// ---------------------------------------------------------------------------
+function formatCode(value) {
+    let raw = value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (raw.length > 16 && raw.startsWith('VP')) raw = raw.slice(2); // "VP-" digitado ou colado junto
+    return raw.slice(0, 16).match(/.{1,4}/g)?.join('-') || '';
+}
+
+function showLogin() {
+    return new Promise((resolve) => {
+        const notice = sessionStorage.getItem('vplus.auth.notice');
+        sessionStorage.removeItem('vplus.auth.notice');
+
+        const overlay = document.createElement('div');
+        overlay.className = 'auth-overlay';
+        overlay.innerHTML = `
+            <form class="auth-card" autocomplete="off" novalidate>
+                <div class="auth-brand">V<span>+</span></div>
+                <h1></h1>
+                <p class="muted auth-sub"></p>
+                <label class="auth-label"><span></span>
+                    <input class="auth-input" type="text" inputmode="text" autocapitalize="characters"
+                           autocomplete="off" autocorrect="off" spellcheck="false" maxlength="24"
+                           placeholder="XXXX-XXXX-XXXX-XXXX" aria-describedby="auth-error">
+                </label>
+                <p class="error" id="auth-error" role="alert"></p>
+                <button class="btn auth-submit" type="submit"></button>
+                <p class="muted small auth-help"></p>
+            </form>`;
+        const $ = (s) => overlay.querySelector(s);
+        $('h1').textContent = tr('title');
+        $('.auth-sub').textContent = tr('sub');
+        $('.auth-label span').textContent = tr('code');
+        $('.auth-submit').textContent = tr('enter');
+        $('.auth-help').textContent = tr('noCode');
+        const input = $('.auth-input');
+        const errorEl = $('#auth-error');
+        const submit = $('.auth-submit');
+        if (notice) errorEl.textContent = tr(notice);
+
+        input.addEventListener('input', () => { input.value = formatCode(input.value); errorEl.textContent = ''; });
+
+        $('form').addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            if (input.value.replace(/-/g, '').length < 16) { errorEl.textContent = tr('invalid_code'); return; }
+            submit.disabled = true;
+            submit.textContent = tr('entering');
+            errorEl.textContent = '';
+            try {
+                const { status, data } = await post('login', { code: input.value, deviceId: deviceId(), deviceName: deviceName() });
+                if (status === 200 && data?.token) {
+                    localStorage.setItem(KEY.token, data.token);
+                    localStorage.setItem(KEY.checked, String(Date.now()));
+                    overlay.remove();
+                    return resolve();
+                }
+                errorEl.textContent = tr(data?.error && TEXT['pt-BR'][data.error] ? data.error : 'generic');
+            } catch {
+                errorEl.textContent = tr('network');
+            }
+            submit.disabled = false;
+            submit.textContent = tr('enter');
+            input.focus();
+        });
+
+        document.body.append(overlay);
+        input.focus();
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Entrada principal: só devolve quando a pessoa está autenticada.
+// ---------------------------------------------------------------------------
+export async function requireLogin() {
+    await detectBase();
+    const token = localStorage.getItem(KEY.token);
+    let ok = false;
+    if (token) {
+        const state = await ping(token);
+        if (state === 'ok') ok = true;
+        else if (state === 'offline') ok = Date.now() - Number(localStorage.getItem(KEY.checked) || 0) < OFFLINE_GRACE_MS;
+        else {
+            // O servidor recusou: bloqueado, vencido ou desconectado pelo admin.
+            localStorage.removeItem(KEY.token);
+            sessionStorage.setItem('vplus.auth.notice', 'ended');
+        }
+    }
+    if (!ok) await showLogin();
+    wireLogout();
+    startHeartbeat();
+}

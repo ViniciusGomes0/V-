@@ -4,3 +4,7 @@ build/
 node_modules/
 
 .vercel
+
+# Banco local e segredos de desenvolvimento
+.local/
+.env.local

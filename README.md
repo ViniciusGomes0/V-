@@ -55,6 +55,60 @@ Configure o domínio antes de divulgar o link: addons e biblioteca ficam salvos 
 
 Cada `git push` gera um novo deploy automaticamente.
 
+## Login por código e painel administrativo
+
+Ninguém cria conta nem informa e-mail: **você gera um código no painel** (`/admin/`) e envia para a pessoa.
+Ela cola o código no site ou no app e entra. O painel mostra quantos usuários estão online agora.
+
+```
+site / VPlus.exe ──► /api (função serverless na Vercel) ──► PostgreSQL (Neon, Supabase…)
+                         ▲
+              /admin/ (senha + código 2FA)
+```
+
+- **Código:** `VP-XXXX-XXXX-XXXX-XXXX` (80 bits aleatórios). O banco guarda só o hash; o código aparece **uma vez**, na hora de gerar.
+- **Aparelhos:** cada código vale em N aparelhos (padrão 2). Entrar de novo no mesmo aparelho não gasta vaga. Aparelho sem sinal por 30 dias libera a vaga.
+- **Online:** o site/app manda um sinal a cada minuto; quem mandou nos últimos 3 minutos conta como online.
+- **No painel você pode:** gerar, bloquear/liberar, renovar (+30 dias), trocar o código, desconectar aparelhos e excluir.
+- **Sem internet:** o app já logado abre por até 3 dias desde a última confirmação do servidor.
+
+### Configurar (uma vez)
+
+1. Crie um banco PostgreSQL grátis (ex.: [neon.tech](https://neon.tech)) e copie a *connection string*. As tabelas são criadas sozinhas no primeiro uso.
+2. Gere os segredos do painel:
+   ```powershell
+   node tools/admin-setup.js
+   ```
+   Ele mostra a senha do painel, a chave do app autenticador (Google Authenticator/Authy) e as variáveis abaixo.
+3. Na Vercel, em **Settings → Environment Variables**, cadastre:
+
+   | Variável | Valor |
+   |---|---|
+   | `DATABASE_URL` | connection string do PostgreSQL |
+   | `APP_SECRET` | sorteado pelo `admin-setup.js` (assina o cookie do painel) |
+   | `ADMIN_PASSWORD_HASH` | idem (hash scrypt da senha, nunca a senha) |
+   | `ADMIN_TOTP_SECRET` | idem (chave do 2FA) |
+
+4. Faça o deploy (`git push`) e abra `https://SEU-SITE/admin/`.
+
+**Ver e mexer no banco pelo DBeaver:** crie uma conexão *PostgreSQL* com os dados da mesma *connection string*
+(`postgresql://USUARIO:SENHA@HOST/BANCO?sslmode=require`): Host, Database, Username e Password, e na aba **SSL** use o modo `require`.
+Você verá as tabelas `users` (acessos), `sessions` (aparelhos) e `attempts` (limite de tentativas).
+No Neon, use o host **direto** (sem `-pooler`) no DBeaver e o host **com** `-pooler` na Vercel.
+
+O app de Windows fala com `https://vplus-sage.vercel.app` (constante `REMOTE_API` em `public/js/auth.js`; se mudar de domínio, ajuste lá ou defina `apiBase` em `public/app-info.json`).
+
+### Testar localmente (sem instalar PostgreSQL)
+
+```powershell
+npm install
+node tools/dev-api.js      # site + API + painel em http://localhost:4180, com banco em memória
+node tools/test-api.js     # 31 testes de ponta a ponta (login, limites, bloqueio, validade, rate limit…)
+```
+
+Em desenvolvimento o painel usa a senha `admin-de-desenvolvimento` e a chave 2FA `JBSWY3DPEHPK3PXP`
+(o código de 6 dígitos também é impresso no terminal a cada tentativa de login).
+
 **Para adicionar filmes ao addon de demonstração**, edite a lista em `tools/build-addon.js`, rode
 `node tools/build-addon.js` e faça commit dos arquivos gerados em `public/addon/`.
 

@@ -103,3 +103,28 @@ usuário instala os addons que quiser) e iframes `https` (YouTube e players de a
   fazer o app conferir a assinatura antes de instalar um `.exe` ou arquivos do site. Assim, mesmo com o
   GitHub invadido, ninguém consegue empurrar uma atualização falsa.
 - **Certificado de assinatura de código** para o `VPlus.exe`, se o app for distribuído para muita gente.
+
+## 6. Login por código (adicionado depois da auditoria)
+
+O V+ passou a ter backend (`api/`) e banco PostgreSQL. O que foi feito e o que fica de fora:
+
+| Tema | Como está |
+|---|---|
+| Código de acesso | 80 bits aleatórios (`crypto.randomInt`); no banco só o sha256. Quem vazar o banco não consegue entrar. |
+| Tentativas | 10 códigos errados por IP a cada 15 min (429). Painel: 5 por IP a cada 15 min. Contador no banco, vale entre instâncias. |
+| Painel admin | Senha (scrypt) **e** código TOTP de 6 dígitos obrigatórios; cookie `HttpOnly`, `SameSite=Strict`, 8 h, assinado (HMAC). Sem as variáveis de ambiente o painel recusa tudo. |
+| CSRF / CORS | Rotas do painel só aceitam `application/json` e não liberam CORS. Rotas do usuário usam token `Bearer` (sem cookie) e liberam CORS só para o próprio site e `localhost` (app de Windows). |
+| Injeção | Todas as consultas usam parâmetros (`$1`, `$2`…); testado com `' OR 1=1 --` e `drop table`. O painel monta a tela com `textContent`, nunca `innerHTML` com dados. |
+| Aparelhos | Token aleatório por aparelho (hash no banco). Bloquear, vencer, trocar o código ou desconectar derruba a sessão no próximo sinal (até ~1 min). |
+| Privacidade | Não se guarda e-mail, senha nem telefone de usuários. O IP só entra no limitador, como HMAC. |
+
+**Limite importante:** o V+ continua sendo um cliente estático que busca catálogos e vídeos direto no Cinemeta e nos
+addons de cada pessoa; nada disso passa pelo seu servidor. Por isso o login controla **quem usa o V+ oficial**
+(contas, limite de aparelhos, contador online), mas não impede alguém técnico de copiar o site e removê-lo.
+Para bloquear de verdade seria preciso servir o conteúdo pelo backend.
+
+**Atenção ao operar:**
+
+- Guarde a senha e o 2FA do painel: quem entrar nele controla todos os acessos. Faça backup da chave do 2FA.
+- `DATABASE_URL` e `APP_SECRET` só existem na Vercel; nunca vão para o GitHub.
+- Trocar `APP_SECRET` só desloga você do painel; os códigos dos usuários não dependem dele.

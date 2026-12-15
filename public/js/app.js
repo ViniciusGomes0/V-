@@ -7,6 +7,7 @@ import { mountPlayer } from './player.js';
 import { playable, nextVideo, pickSimilarStream, findNextEpisode } from './episodes.js';
 import { t, lang, LANGS, setLang, applyStaticTranslations, formatDate } from './i18n.js';
 import { displayName, requestTitles, onTitles } from './titles.js';
+import { requireLogin } from './auth.js';
 
 const store = createStore();
 const view = document.getElementById('view');
@@ -716,6 +717,9 @@ onTitles((ids) => {
 
 // Exposto para depuração no console (como getDebugState do core-web).
 window.vplus = { store, hasResource };
+
+// Nada do app roda antes de a pessoa entrar com o código de acesso (veja auth.js).
+await requireLogin();
 
 render();
 store.dispatch({ type: 'Init' });

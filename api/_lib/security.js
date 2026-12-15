@@ -1,0 +1,162 @@
+'use strict';
+const crypto = require('crypto');
+const { HttpError } = require('./http');
+const { query } = require('./db');
+
+// ---------------------------------------------------------------------------
+// Códigos de acesso: 16 caracteres de um alfabeto de 32 (sem I, O, 0, 1) = 80 bits.
+// O banco guarda só o sha256; um código com 80 bits de entropia não se adivinha
+// nem com o banco vazado, então não precisa de hash lento.
+// ---------------------------------------------------------------------------
+const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const CODE_LEN = 16;
+
+const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
+
+function generateCode() {
+    let raw = '';
+    for (let i = 0; i < CODE_LEN; i++) raw += ALPHABET[crypto.randomInt(ALPHABET.length)];
+    return raw;
+}
+
+const formatCode = (raw) => 'VP-' + raw.match(/.{4}/g).join('-');
+
+// Aceita "vp-abcd efgh…", minúsculas, espaços e hífens. Devolve null se não for um código possível.
+function normalizeCode(input) {
+    if (typeof input !== 'string' || input.length > 64) return null;
+    let s = input.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (s.length === CODE_LEN + 2 && s.startsWith('VP')) s = s.slice(2);
+    if (s.length !== CODE_LEN) return null;
+    for (const ch of s) if (!ALPHABET.includes(ch)) return null;
+    return s;
+}
+
+const newToken = () => crypto.randomBytes(32).toString('base64url');
+
+// ---------------------------------------------------------------------------
+// Limite de tentativas (guardado no banco, então vale entre instâncias da função).
+// ---------------------------------------------------------------------------
+function ipKey(scope, ip) {
+    const secret = process.env.APP_SECRET || 'dev';
+    return `${scope}:` + crypto.createHmac('sha256', secret).update(ip).digest('hex').slice(0, 32);
+}
+
+async function assertNotLimited(key, max, minutes) {
+    const [{ n }] = await query(
+        `select count(*)::int as n from attempts where key = $1 and at > now() - ($2::int * interval '1 minute')`,
+        [key, minutes]
+    );
+    if (n >= max) throw new HttpError(429, 'rate_limited', 'Muitas tentativas. Aguarde alguns minutos.');
+}
+
+async function recordFailure(key) {
+    await query('insert into attempts (key) values ($1)', [key]);
+    // Limpeza ocasional das tentativas antigas.
+    if (Math.random() < 0.05) await query(`delete from attempts where at < now() - interval '1 day'`);
+}
+
+// ---------------------------------------------------------------------------
+// Sessões dos aparelhos
+// ---------------------------------------------------------------------------
+const SESSION_DAYS = 30;       // sem sinal por 30 dias, o aparelho deixa de valer
+const ONLINE_SECONDS = 180;    // "online" = sinal nos últimos 3 minutos
+
+function bearer(req) {
+    const m = /^Bearer ([A-Za-z0-9_-]{20,100})$/.exec(req.headers.authorization || '');
+    if (!m) throw new HttpError(401, 'unauthorized', 'Sessão inválida.');
+    return m[1];
+}
+
+// ---------------------------------------------------------------------------
+// Admin: senha (scrypt) + código TOTP de 6 dígitos + cookie assinado.
+// ---------------------------------------------------------------------------
+function hashPassword(password) {
+    const salt = crypto.randomBytes(16);
+    const N = 16384, r = 8, p = 1;
+    const hash = crypto.scryptSync(password, salt, 32, { N, r, p });
+    return `scrypt$${N}$${r}$${p}$${salt.toString('base64')}$${hash.toString('base64')}`;
+}
+
+function verifyPassword(password, stored) {
+    const parts = String(stored || '').split('$');
+    if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
+    const [, N, r, p, salt, hash] = parts;
+    const expected = Buffer.from(hash, 'base64');
+    const got = crypto.scryptSync(password, Buffer.from(salt, 'base64'), expected.length, { N: +N, r: +r, p: +p });
+    return got.length === expected.length && crypto.timingSafeEqual(got, expected);
+}
+
+const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+function base32Decode(s) {
+    let bits = '';
+    for (const ch of s.toUpperCase().replace(/[^A-Z2-7]/g, '')) bits += B32.indexOf(ch).toString(2).padStart(5, '0');
+    const bytes = [];
+    for (let i = 0; i + 8 <= bits.length; i += 8) bytes.push(parseInt(bits.slice(i, i + 8), 2));
+    return Buffer.from(bytes);
+}
+function base32Encode(buf) {
+    let bits = '';
+    for (const b of buf) bits += b.toString(2).padStart(8, '0');
+    let out = '';
+    for (let i = 0; i < bits.length; i += 5) out += B32[parseInt(bits.slice(i, i + 5).padEnd(5, '0'), 2)];
+    return out;
+}
+
+function totp(secret, atMs = Date.now()) {
+    const counter = Buffer.alloc(8);
+    counter.writeBigUInt64BE(BigInt(Math.floor(atMs / 30000)));
+    const h = crypto.createHmac('sha1', base32Decode(secret)).update(counter).digest();
+    const o = h[h.length - 1] & 15;
+    const n = ((h[o] & 0x7f) << 24) | (h[o + 1] << 16) | (h[o + 2] << 8) | h[o + 3];
+    return String(n % 1_000_000).padStart(6, '0');
+}
+
+function verifyTotp(secret, code) {
+    if (!/^\d{6}$/.test(String(code || ''))) return false;
+    const now = Date.now();
+    let ok = false;
+    for (const drift of [-30000, 0, 30000]) { // tolera 30 s de diferença de relógio
+        const a = Buffer.from(totp(secret, now + drift));
+        if (crypto.timingSafeEqual(a, Buffer.from(String(code)))) ok = true;
+    }
+    return ok;
+}
+
+const ADMIN_COOKIE = 'vp_admin';
+const ADMIN_TTL_MS = 8 * 3600 * 1000;
+
+function cookieKey() {
+    const secret = process.env.APP_SECRET;
+    if (!secret || secret.length < 32) throw new HttpError(503, 'not_configured', 'APP_SECRET ausente ou curto (mínimo 32 caracteres).');
+    return crypto.createHmac('sha256', secret).update('admin-cookie').digest();
+}
+
+function signAdmin() {
+    const exp = String(Date.now() + ADMIN_TTL_MS);
+    const mac = crypto.createHmac('sha256', cookieKey()).update(exp).digest('base64url');
+    return `${exp}.${mac}`;
+}
+
+function adminCookie(req, value, maxAgeSec) {
+    const secure = /^https/i.test(req.headers['x-forwarded-proto'] || '') ? '; Secure' : '';
+    return `${ADMIN_COOKIE}=${value}; Path=/api/admin; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSec}${secure}`;
+}
+
+function requireAdmin(req) {
+    const m = new RegExp(`(?:^|;\\s*)${ADMIN_COOKIE}=([^;]+)`).exec(req.headers.cookie || '');
+    const fail = () => new HttpError(401, 'unauthorized', 'Entre no painel.');
+    if (!m) throw fail();
+    const [exp, mac] = m[1].split('.');
+    if (!exp || !mac || !(Number(exp) > Date.now())) throw fail();
+    const want = crypto.createHmac('sha256', cookieKey()).update(exp).digest('base64url');
+    const a = Buffer.from(mac), b = Buffer.from(want);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) throw fail();
+}
+
+module.exports = {
+    sha256, generateCode, formatCode, normalizeCode, newToken,
+    ipKey, assertNotLimited, recordFailure,
+    SESSION_DAYS, ONLINE_SECONDS, bearer,
+    hashPassword, verifyPassword, totp, verifyTotp, base32Encode,
+    signAdmin, adminCookie, requireAdmin, ADMIN_TTL_MS
+};
