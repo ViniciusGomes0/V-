@@ -527,6 +527,8 @@ export function mountPlayer(root, payload, store) {
             lastTick = performance.now();
             bar.style.width = '0%';
             card.hidden = false;
+            // TV: o OK do controle já vai para o próximo episódio.
+            if (document.body.classList.contains('is-tv') && !playerEl.contains(document.activeElement)) goBtn.focus({ preventScroll: true });
             resolveNext().then((r) => {
                 if (!r.next) { noNext = true; hide(); return; } // último episódio: nada a mostrar
                 titleEl.textContent = label(r.next);

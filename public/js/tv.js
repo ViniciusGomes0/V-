@@ -1,0 +1,311 @@
+// Modo TV (TV box BTV, Android TV, Fire TV…): navegar só com o controle remoto.
+//
+// • Setas movem o foco para o item mais próximo naquela direção (capas, botões, episódios…).
+// • OK (Enter) abre o item; num campo de texto, abre o teclado.
+// • Voltar sobe um nível: player → título → lista → Início → sair do app.
+// • O foco é reposto sozinho quando a tela é redesenhada ou quando se volta para ela.
+//
+// Liga sozinho dentro do app V+ TV (APK) e em navegadores de TV. Para testar no PC:
+// abra o site com ?tv=1 (e ?tv=0 para desligar).
+
+const params = new URLSearchParams(location.search);
+if (params.has('tv')) localStorage.setItem('vplus.tv', params.get('tv') === '0' ? '0' : '1');
+const forced = localStorage.getItem('vplus.tv');
+const ua = navigator.userAgent;
+
+/** Dentro do APK do V+ TV (ele acrescenta "VPlusTV" ao user agent). */
+export const isTvApp = /VPlusTV/.test(ua);
+export const isTv = forced === '1' || (forced !== '0' && (isTvApp || /Android TV|\bAFT[A-Z]|BRAVIA|SmartTV|SMART-TV|GoogleTV|Tizen|Web0S|HbbTV/i.test(ua)));
+
+/** Ponte com o APK (keepAwake, showKeyboard). No navegador não existe. */
+const bridge = isTvApp ? window.VPlusTV : null;
+
+/** Mantém a tela da TV acesa enquanto o vídeo toca. */
+export function keepAwake(on) {
+    try { bridge?.keepAwake?.(!!on); } catch { /* app antigo */ }
+}
+
+if (isTv) setup();
+
+function setup() {
+    document.documentElement.classList.add('is-tv');
+    document.body.classList.add('is-tv');
+
+    const FOCUSABLE = 'a[href], button, input:not([type="hidden"]), select, textarea, [tabindex]';
+    const DIRS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
+    const BACK_KEYS = new Set(['Escape', 'GoBack', 'BrowserBack', 'Backspace']);
+    const TEXT_TYPES = new Set(['text', 'search', 'url', 'email', 'password', 'number', 'tel', '']);
+
+    const isTextField = (el) => el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && TEXT_TYPES.has(el.type)));
+    const view = document.getElementById('view');
+    let editing = null;          // campo de texto com o teclado aberto
+    let lastFocused = null;      // último elemento com foco (para repor se ele sumir)
+    let lastRect = null;
+    let autoFocused = null;      // foco que nós pusemos ao abrir a tela (pode ser trocado pelo lembrado)
+    let wanted = null;           // { key, until }: item a focar quando a tela terminar de carregar
+
+    // ---------- o que pode receber foco ----------
+    // Opção escondida dentro de um rótulo (ex.: cores do perfil): quem aparece na tela é o rótulo.
+    const boxOf = (el) => (el.tagName === 'INPUT' && (el.type === 'radio' || el.type === 'checkbox') && el.closest('label')) || el;
+
+    function usable(el) {
+        if (el.disabled || el.tabIndex < 0 || el.closest('[hidden], [inert]')) return false;
+        const box = boxOf(el);
+        const r = box.getBoundingClientRect();
+        if (r.width < 2 || r.height < 2) return false;
+        const s = getComputedStyle(box);
+        return s.visibility !== 'hidden' && s.pointerEvents !== 'none';
+    }
+
+    // Diálogo aberto ou tela de login: o foco não sai de dentro dela.
+    function scope() {
+        return [...document.querySelectorAll('dialog[open]')].pop() || document.querySelector('.auth-overlay') || document.body;
+    }
+
+    const candidates = (root = scope()) => [...root.querySelectorAll(FOCUSABLE)].filter(usable);
+
+    function keyOf(el) {
+        if (!el) return null;
+        if (el.dataset.action && el.dataset.id) return `[data-action="${el.dataset.action}"][data-id="${CSS.escape(el.dataset.id)}"]`;
+        if (el.dataset.pc) return `[data-pc="${el.dataset.pc}"]`;
+        if (el.id) return `#${CSS.escape(el.id)}`;
+        const href = el.getAttribute('href');
+        if (href && href !== '#') return `${el.tagName.toLowerCase()}[href="${CSS.escape(href)}"]`;
+        return null;
+    }
+
+    // ---------- mover o foco ----------
+    function focusEl(el, { center = true } = {}) {
+        if (isTextField(el) && el !== editing && !el.readOnly) {
+            // Só abre o teclado quando a pessoa aperta OK, não ao passar pelo campo.
+            el.readOnly = true;
+            el.dataset.tvLock = '1';
+        }
+        el.focus({ preventScroll: true });
+        if (el.closest('.topbar')) window.scrollTo({ top: 0, behavior: 'smooth' });
+        else if (!el.closest('.player')) el.scrollIntoView({ block: center ? 'center' : 'nearest', inline: 'nearest', behavior: 'smooth' });
+        remember(el);
+    }
+
+    function remember(el) {
+        lastFocused = el;
+        lastRect = boxOf(el).getBoundingClientRect();
+    }
+
+    const rectOf = (el) => {
+        const r = boxOf(el).getBoundingClientRect();
+        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+    };
+
+    function best(from, dir, list) {
+        let winner = null;
+        let bestScore = Infinity;
+        for (const el of list) {
+            const r = rectOf(el);
+            let main, gap, offset;
+            if (dir === 'right' || dir === 'left') {
+                main = dir === 'right' ? r.left - from.right : from.left - r.right;
+                if (main < -6 || (dir === 'right' ? r.cx <= from.cx : r.cx >= from.cx)) continue;
+                gap = Math.max(0, r.top - from.bottom, from.top - r.bottom);
+                offset = Math.abs(r.cy - from.cy);
+            } else {
+                main = dir === 'down' ? r.top - from.bottom : from.top - r.bottom;
+                if (main < -6 || (dir === 'down' ? r.cy <= from.cy : r.cy >= from.cy)) continue;
+                gap = Math.max(0, r.left - from.right, from.left - r.right);
+                offset = Math.abs(r.cx - from.cx);
+            }
+            const score = Math.max(0, main) + gap * 4 + offset * 0.15;
+            if (score < bestScore) { bestScore = score; winner = el; }
+        }
+        return winner;
+    }
+
+    function firstIn(root) {
+        const list = candidates(root);
+        const vh = window.innerHeight;
+        return list.find((el) => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= vh; }) || list[0] || null;
+    }
+
+    function move(dir) {
+        const act = document.activeElement;
+        const root = scope();
+        if (!act || act === document.body || !root.contains(act) || !usable(act)) {
+            const el = (lastRect && best(lastRect, dir, candidates(root))) || (root === document.body ? firstIn(view) : null) || firstIn(root);
+            if (el) focusEl(el);
+            return !!el;
+        }
+        const from = rectOf(act);
+        // Dentro de uma fileira de capas, esquerda/direita não pula para outra fileira.
+        const row = act.closest('.row-scroll');
+        if (row && (dir === 'left' || dir === 'right')) {
+            const el = best(from, dir, candidates(row));
+            if (el) focusEl(el, { center: false });
+            return true;
+        }
+        let list = candidates(root).filter((el) => el !== act);
+        // O topo fica grudado na tela: só vira destino quando não há mais nada acima.
+        if (dir === 'up' && !act.closest('.topbar')) {
+            const content = list.filter((el) => !el.closest('.topbar'));
+            const el = best(from, dir, content);
+            if (el) { focusEl(el); return true; }
+        }
+        const el = best(from, dir, list);
+        if (el) focusEl(el);
+        return !!el;
+    }
+
+    // ---------- teclado na tela ----------
+    function startEditing(el) {
+        editing = el;
+        if (el.dataset.tvLock) { el.readOnly = false; delete el.dataset.tvLock; }
+        el.blur();
+        el.focus({ preventScroll: true });
+        try { bridge?.showKeyboard?.(); } catch { /* app antigo */ }
+    }
+
+    document.addEventListener('focusin', (e) => {
+        const el = e.target;
+        if (el instanceof Element && el.matches(FOCUSABLE)) remember(el);
+    });
+    document.addEventListener('focusout', (e) => {
+        const el = e.target;
+        if (el === editing) editing = null;
+        if (el.dataset?.tvLock) { el.readOnly = false; delete el.dataset.tvLock; }
+    });
+    // Digitou alguma coisa (teclado do sistema já aberto): está editando.
+    document.addEventListener('input', (e) => { if (isTextField(e.target)) editing = e.target; });
+
+    // ---------- Voltar ----------
+    // Última lista visitada (Início, busca, biblioteca, addons): é para lá que "Voltar" leva a partir de um título.
+    let listHash = '#/';
+    let inBack = false; // o Escape que o próprio vplusBack dispara não volta para cá
+    const routeName = (hash) => (hash.replace(/^#\/?/, '').split(/[/?]/)[0] || 'board');
+
+    /** Chamado pelo APK quando a pessoa aperta Voltar. 'handled' ou 'exit'. */
+    window.vplusBack = function vplusBack() {
+        const dialog = [...document.querySelectorAll('dialog[open]')].pop();
+        if (dialog) { dialog.close(); return 'handled'; }
+        if (document.querySelector('.auth-overlay')) return 'exit';
+        const act = document.activeElement;
+        if (isTextField(act) && act === editing) { act.blur(); focusEl(act); return 'handled'; }
+        // O player decide sozinho (esconder os controles ou sair do vídeo).
+        const ev = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+        inBack = true;
+        try { (act && act !== document.body ? act : document.body).dispatchEvent(ev); } finally { inBack = false; }
+        if (ev.defaultPrevented) return 'handled';
+        const name = routeName(location.hash);
+        if (name === 'player') { act?.blur?.(); return 'handled'; }
+        if (name === 'detail') { location.hash = listHash; return 'handled'; }
+        if (name !== 'board') { location.hash = '#/'; return 'handled'; }
+        // No Início: primeiro sobe para o menu; aí sim sai.
+        const home = document.querySelector('.topbar nav a[data-nav="board"]');
+        if (home && act !== home) { focusEl(home); return 'handled'; }
+        return 'exit';
+    };
+
+    // ---------- teclas ----------
+    // Fica na window (fase de bolha): o player recebe as teclas antes e marca as que já tratou.
+    window.addEventListener('keydown', (e) => {
+        if (e.defaultPrevented || inBack) return;
+        const act = document.activeElement;
+        const dir = DIRS[e.key];
+        if (dir) {
+            if (editing && act === editing && (dir === 'left' || dir === 'right')) return; // mexe o cursor do texto
+            if (move(dir) || act?.tagName === 'SELECT' || act?.type === 'range') e.preventDefault();
+            return;
+        }
+        if (e.key === 'Enter' || e.key === 'Select') {
+            if (isTextField(act) && act !== editing) { e.preventDefault(); startEditing(act); return; }
+            if (act?.tagName === 'SELECT' && typeof act.showPicker === 'function') {
+                e.preventDefault();
+                try { act.showPicker(); } catch { /* versão antiga: o próprio OK abre a lista */ }
+                return;
+            }
+            if (act?.type === 'radio' || act?.type === 'checkbox') { e.preventDefault(); act.click(); return; }
+            if (act?.tagName === 'LABEL' || act?.matches?.('[tabindex]:not(a, button)')) { e.preventDefault(); act.click(); }
+            return;
+        }
+        if (BACK_KEYS.has(e.key)) {
+            if (e.key === 'Backspace' && isTextField(act)) return; // apagar texto
+            e.preventDefault();
+            window.vplusBack();
+        }
+    });
+
+    // ---------- foco ao trocar de tela ----------
+    const memory = new Map(); // hash → chave do item que estava focado
+    let currentHash = location.hash || '#/';
+
+    // Título + episódio: trocar de episódio não é trocar de tela (o foco fica onde está).
+    const screenOf = (hash) => (routeName(hash) === 'detail' ? hash.split('/').slice(0, 4).join('/') : hash);
+
+    window.addEventListener('hashchange', () => {
+        const prevHash = currentHash;
+        currentHash = location.hash || '#/';
+        if (screenOf(prevHash) === screenOf(currentHash)) return;
+        if (lastFocused?.isConnected && view.contains(lastFocused)) memory.set(prevHash, keyOf(lastFocused));
+        const name = routeName(currentHash);
+        if (['board', 'search', 'library', 'addons'].includes(name)) listHash = currentHash;
+        lastFocused = null;
+        lastRect = null;
+        // Este listener roda antes de a tela nova ser desenhada: o foco ainda está na tela antiga.
+        autoFocused = document.activeElement;
+        wanted = name === 'player' ? null : { key: memory.get(currentHash) || null, until: Date.now() + 5000 };
+        if (wanted) queueMicrotask(placeFocus);
+    });
+
+    // Coloca o foco na tela nova; se o item lembrado ainda não carregou, tenta de novo a cada mudança.
+    function placeFocus() {
+        if (!wanted || scope() !== document.body) return;
+        const act = document.activeElement;
+        const userMoved = act && act !== document.body && act !== autoFocused && view.contains(act);
+        if (userMoved || Date.now() > wanted.until) { wanted = null; return; }
+        const remembered = wanted.key && view.querySelector(wanted.key);
+        if (remembered && usable(remembered)) {
+            focusEl(remembered);
+            wanted = null;
+            return;
+        }
+        // Fileiras carregam fora de ordem: enquanto a pessoa não mexer, o foco fica no primeiro item da tela.
+        const first = candidates(view)[0];
+        if (first && first !== autoFocused) {
+            focusEl(first);
+            autoFocused = first;
+        }
+    }
+
+    // A tela foi redesenhada e o item com foco sumiu: põe o foco no mesmo item (ou no mais próximo).
+    function recoverFocus() {
+        const act = document.activeElement;
+        if (act && act !== document.body && act.isConnected) return;
+        if (!lastFocused || lastFocused.isConnected) return;
+        const key = keyOf(lastFocused);
+        const same = key && scope().querySelector(key);
+        if (same && usable(same)) { same.focus({ preventScroll: true }); remember(same); return; }
+        if (lastRect) {
+            const list = candidates();
+            let el = null;
+            let bestD = Infinity;
+            for (const c of list) {
+                const r = c.getBoundingClientRect();
+                const d = Math.hypot(r.left + r.width / 2 - (lastRect.left + lastRect.width / 2), r.top + r.height / 2 - (lastRect.top + lastRect.height / 2));
+                if (d < bestD) { bestD = d; el = c; }
+            }
+            if (el) { el.focus({ preventScroll: true }); remember(el); }
+        }
+    }
+
+    let scheduled = false;
+    new MutationObserver(() => {
+        if (scheduled) return;
+        scheduled = true;
+        requestAnimationFrame(() => {
+            scheduled = false;
+            recoverFocus();
+            placeFocus();
+        });
+    }).observe(document.body, { childList: true, subtree: true });
+
+    // Primeira tela.
+    wanted = routeName(currentHash) === 'player' ? null : { key: null, until: Date.now() + 8000 };
+}

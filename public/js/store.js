@@ -9,10 +9,10 @@ import {
 import { BOARD_LAYOUT, CINEMETA_ID, LEADING_ROWS } from './board-layout.js';
 import { t } from './i18n.js';
 import { requestTitles, searchLocalized, titlesEnabled } from './titles.js';
+import { loadInTheaters } from './releases.js';
 
 const STORAGE = {
     addons: 'vplus.addons',
-    library: 'vplus.library',
     settings: 'vplus.settings'
 };
 export const WATCHED_THRESHOLD = 0.7; // mesmo coeficiente do core
@@ -27,10 +27,19 @@ const load = (key, fallback) => {
 };
 const save = (key, value) => localStorage.setItem(key, JSON.stringify(value));
 
+// A biblioteca (e o "Continuar assistindo") é de cada perfil: profiles.js define onde ela
+// é guardada neste aparelho e recebe cada item alterado para mandar ao servidor.
+let libraryKey = null;
+let onLibraryItem = () => {};
+export function bindLibrary(key, onItem) {
+    libraryKey = key;
+    onLibraryItem = onItem || (() => {});
+}
+
 const initialState = () => ({
     ctx: {
         addons: load(STORAGE.addons, []), // [{ transportUrl, manifest }]
-        library: load(STORAGE.library, {}), // { [metaId]: LibraryItem }
+        library: {}, // { [metaId]: LibraryItem } — chega com SetLibrary quando o perfil é escolhido
         settings: { serverUrl: 'http://127.0.0.1:11470', ...load(STORAGE.settings, {}) },
         ready: false
     },
@@ -48,7 +57,7 @@ const nextReq = () => ++reqCounter;
 const CATALOG_TITLES = { Popular: 'row.popular', New: 'row.new', Featured: 'row.featured' };
 
 function catalogRows(pairs, extra) {
-    return pairs.map(({ addon, catalog, extra: own = {}, title }) => ({
+    return pairs.map(({ addon, catalog, extra: own = {}, title, load }) => ({
         key: `${addon.transportUrl}|${catalog.type}|${catalog.id}|${Object.entries(own).map(([k, v]) => `${k}=${v}`).join(',')}`,
         addon,
         catalog,
@@ -56,9 +65,12 @@ function catalogRows(pairs, extra) {
         customTitle: !!title,
         title: title || [CATALOG_TITLES[catalog.name] ? t(CATALOG_TITLES[catalog.name]) : catalog.name || catalog.id, ...Object.values(own)].join(' '),
         status: 'loading',
-        metas: []
+        metas: [],
+        load
     }));
 }
+
+const sameIds = (a, b) => a.length === b.length && a.every((m, i) => m.id === b[i]?.id);
 
 /**
  * Linhas do Início. Com o Cinemeta instalado, segue BOARD_LAYOUT (lançamentos, gêneros,
@@ -78,7 +90,14 @@ function boardPairs(addons) {
         const title = t(entry.title, { year: extra.genre || '' }).trim();
         return [{ addon: cinemeta, catalog, extra, title }];
     });
-    return [...curated.slice(0, LEADING_ROWS), ...others, ...curated.slice(LEADING_ROWS)];
+    // Primeira linha: o que acabou de estrear e já tem fonte (calculada ao vivo, veja releases.js).
+    const inTheaters = {
+        addon: cinemeta,
+        catalog: { type: 'movie', id: 'in-theaters' },
+        title: t('row.inTheaters'),
+        load: () => loadInTheaters(cinemeta, addons)
+    };
+    return [inTheaters, ...curated.slice(0, LEADING_ROWS), ...others, ...curated.slice(LEADING_ROWS)];
 }
 
 function fetchRowsEffect(scope, rows, reqId) {
@@ -119,7 +138,8 @@ function updateLibrary(state, id, patch) {
     const prev = state.ctx.library[id] || {};
     const item = { ...prev, ...patch, id, mtime: Date.now() };
     const library = { ...state.ctx.library, [id]: item };
-    save(STORAGE.library, library);
+    if (libraryKey) save(libraryKey, library);
+    onLibraryItem(item);
     return { ...state, ctx: { ...state.ctx, library } };
 }
 
@@ -184,7 +204,13 @@ export function update(state, msg) {
 
         case 'LoadBoard': {
             const reqId = nextReq();
-            const rows = catalogRows(boardPairs(state.ctx.addons), {});
+            // Ao recarregar (atualização automática, voltar do detalhe), as linhas já prontas
+            // continuam na tela enquanto a versão nova chega — nada pisca.
+            const old = new Map(state.board.rows.map((r) => [r.key, r]));
+            const rows = catalogRows(boardPairs(state.ctx.addons), {}).map((r) => {
+                const prev = old.get(r.key);
+                return prev?.status === 'ready' && prev.title === r.title ? { ...r, status: 'ready', metas: prev.metas } : r;
+            });
             return { state: { ...state, board: { rows, reqId } }, effects: [fetchRowsEffect('board', rows, reqId)] };
         }
         case 'LoadSearch': {
@@ -212,9 +238,13 @@ export function update(state, msg) {
             const section = state[msg.scope];
             if (section.reqId !== msg.reqId) return { state, effects: [] }; // resposta atrasada
             if (msg.metas) requestTitles(msg.metas.slice(0, 40).map((m) => m.id));
-            const rows = section.rows.map((row) => row.key !== msg.key ? row
-                : msg.error ? { ...row, status: 'error', error: msg.error }
-                    : { ...row, status: 'ready', metas: msg.metas });
+            const rows = section.rows.map((row) => {
+                if (row.key !== msg.key) return row;
+                const hadData = row.status === 'ready' && row.metas.length;
+                if (msg.error) return hadData ? row : { ...row, status: 'error', error: msg.error }; // falha na atualização: mantém a lista anterior
+                if (row.status === 'ready' && sameIds(row.metas, msg.metas)) return row; // nada mudou: não redesenha
+                return { ...row, status: 'ready', metas: msg.metas };
+            });
             return { state: { ...state, [msg.scope]: { ...section, rows } }, effects: [] };
         }
 
@@ -267,6 +297,9 @@ export function update(state, msg) {
                     : { ...g, status: 'ready', streams: msg.streams });
             return { state: { ...state, detail: { ...state.detail, streams } }, effects: [] };
         }
+
+        case 'SetLibrary':
+            return { state: { ...state, ctx: { ...state.ctx, library: msg.library } }, effects: [] };
 
         case 'ToggleLibrary': {
             const { preview } = msg;

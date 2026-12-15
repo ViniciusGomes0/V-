@@ -5,6 +5,7 @@ const { HttpError, send, applyCors } = require('./_lib/http');
 const S = require('./_lib/security');
 const user = require('./_lib/user-routes');
 const admin = require('./_lib/admin-routes');
+const profiles = require('./_lib/profile-routes');
 
 function routePath(req) {
     const url = new URL(req.url, 'http://x');
@@ -24,6 +25,12 @@ async function route(req, res) {
         if (method === 'POST' && path === 'login') return user.login(req, res);
         if (method === 'POST' && path === 'ping') return user.ping(req, res);
         if (method === 'POST' && path === 'logout') return user.logout(req, res);
+        if (method === 'POST' && path === 'profiles') return profiles.list(req, res);
+        if (method === 'POST' && path === 'profiles/create') return profiles.create(req, res);
+        if (method === 'POST' && path === 'profiles/update') return profiles.update(req, res);
+        if (method === 'POST' && path === 'profiles/delete') return profiles.remove(req, res);
+        if (method === 'POST' && path === 'library') return profiles.libraryGet(req, res);
+        if (method === 'POST' && path === 'library/put') return profiles.libraryPut(req, res);
         throw new HttpError(404, 'not_found', 'Rota não encontrada.');
     }
 

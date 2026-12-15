@@ -107,14 +107,14 @@ function chunk(type, data) {
     crc.writeUInt32BE(crc32(body));
     return Buffer.concat([len, body, crc]);
 }
-function toPng(size, rgba) {
+function toPng(size, rgba, height = size) {
     const ihdr = Buffer.alloc(13);
     ihdr.writeUInt32BE(size, 0);
-    ihdr.writeUInt32BE(size, 4);
+    ihdr.writeUInt32BE(height, 4);
     ihdr[8] = 8; // bits por canal
     ihdr[9] = 6; // RGBA
-    const raw = Buffer.alloc(size * (size * 4 + 1));
-    for (let y = 0; y < size; y++) {
+    const raw = Buffer.alloc(height * (size * 4 + 1));
+    for (let y = 0; y < height; y++) {
         raw[y * (size * 4 + 1)] = 0; // filtro "none"
         rgba.copy(raw, y * (size * 4 + 1) + 1, y * size * 4, (y + 1) * size * 4);
     }
@@ -148,14 +148,19 @@ function toIco(pngs) {
     return Buffer.concat([header, ...entries, ...pngs.map((p) => p.data)]);
 }
 
-const icoSizes = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
-const pngs = icoSizes.map((size) => ({ size, data: toPng(size, render(size)) }));
-fs.mkdirSync(path.join(ROOT, 'assets'), { recursive: true });
-fs.writeFileSync(path.join(ROOT, 'assets', 'vplus.ico'), toIco(pngs));
-for (const size of [192, 512]) {
-    fs.writeFileSync(path.join(ROOT, 'public', `icon-${size}.png`), toPng(size, render(size)));
+// O desenho também é usado por tools/build-tv.js (ícone e banner do app de TV).
+module.exports = { render, toPng, inV, inPlus, BG_TOP, BG_BOTTOM, V_COLOR, PLUS_COLOR };
+
+if (require.main === module) {
+    const icoSizes = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
+    const pngs = icoSizes.map((size) => ({ size, data: toPng(size, render(size)) }));
+    fs.mkdirSync(path.join(ROOT, 'assets'), { recursive: true });
+    fs.writeFileSync(path.join(ROOT, 'assets', 'vplus.ico'), toIco(pngs));
+    for (const size of [192, 512]) {
+        fs.writeFileSync(path.join(ROOT, 'public', `icon-${size}.png`), toPng(size, render(size)));
+    }
+    // Celular: Android "maskable" (desenho dentro da zona segura de 80%) e iPhone (o iOS arredonda sozinho).
+    fs.writeFileSync(path.join(ROOT, 'public', 'icon-maskable-512.png'), toPng(512, render(512, { fullBleed: true, scale: 0.78 })));
+    fs.writeFileSync(path.join(ROOT, 'public', 'apple-touch-icon.png'), toPng(180, render(180, { fullBleed: true, scale: 0.9 })));
+    console.log('• ícones gerados: assets/vplus.ico, public/icon-192/512.png, icon-maskable-512.png, apple-touch-icon.png');
 }
-// Celular: Android "maskable" (desenho dentro da zona segura de 80%) e iPhone (o iOS arredonda sozinho).
-fs.writeFileSync(path.join(ROOT, 'public', 'icon-maskable-512.png'), toPng(512, render(512, { fullBleed: true, scale: 0.78 })));
-fs.writeFileSync(path.join(ROOT, 'public', 'apple-touch-icon.png'), toPng(180, render(180, { fullBleed: true, scale: 0.9 })));
-console.log('• ícones gerados: assets/vplus.ico, public/icon-192/512.png, icon-maskable-512.png, apple-touch-icon.png');

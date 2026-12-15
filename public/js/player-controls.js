@@ -4,6 +4,7 @@
 
 import { formatTime, esc } from './util.js';
 import { t, lang } from './i18n.js';
+import { isTv, keepAwake } from './tv.js';
 
 const VOLUME_KEY = 'vplus.volume';
 const MUTED_KEY = 'vplus.muted';
@@ -108,6 +109,10 @@ export function setupControls({ player, video, flash, onBack }) {
     on(video, 'play', syncPlay);
     on(video, 'pause', syncPlay);
     on(video, 'ended', syncPlay);
+    // TV: a tela não apaga enquanto o vídeo toca.
+    on(video, 'playing', () => keepAwake(true));
+    ['pause', 'ended', 'emptied'].forEach((ev) => on(video, ev, () => keepAwake(false)));
+    cleanups.push(() => keepAwake(false));
     on(video, 'waiting', () => player.classList.add('is-loading'));
     ['playing', 'canplay', 'seeked', 'pause'].forEach((ev) => on(video, ev, () => player.classList.remove('is-loading')));
 
@@ -273,11 +278,53 @@ export function setupControls({ player, video, flash, onBack }) {
         if (!video.paused && !player.querySelector('.pc select:focus')) player.classList.add('idle');
     });
     // Depois de escolher legenda/velocidade, devolve o foco para o atalho de teclado funcionar.
-    player.querySelectorAll('.pc select').forEach((sel) => on(sel, 'change', () => setTimeout(() => sel.blur(), 0)));
+    // Na TV o foco fica no seletor: é o controle remoto que anda pelos botões.
+    if (!isTv) player.querySelectorAll('.pc select').forEach((sel) => on(sel, 'change', () => setTimeout(() => sel.blur(), 0)));
+
+    // ---------- controle remoto (modo TV) ----------
+    // Controles escondidos: ←/→ voltam/avançam 10 s, OK pausa, ↑/↓ mostram a barra.
+    // Controles visíveis: as setas andam pelos botões (tv.js) e OK aperta o botão.
+    // Voltar: primeiro esconde os controles; de novo, sai do vídeo.
+    const hideNow = () => {
+        clearTimeout(idleTimer);
+        player.classList.add('idle');
+        if (player.contains(document.activeElement)) document.activeElement.blur();
+    };
+    function tvKey(e) {
+        const k = e.key;
+        const idle = player.classList.contains('idle');
+        if (idle && player.querySelector('.pc, .player-top')?.contains(document.activeElement)) document.activeElement.blur();
+        const act = document.activeElement;
+        const focused = act && act !== document.body && player.contains(act) && getComputedStyle(act).pointerEvents !== 'none';
+        if (k === 'MediaPlayPause' || k === ' ') { toggle(); wake(); return true; }
+        if (k === 'MediaPlay') { video.play().catch(() => {}); return true; }
+        if (k === 'MediaPause') { video.pause(); return true; }
+        if (k === 'MediaFastForward' || k === 'MediaTrackNext') { skip(SKIP_S * 3); wake(); return true; }
+        if (k === 'MediaRewind' || k === 'MediaTrackPrevious') { skip(-SKIP_S * 3); wake(); return true; }
+        if (k === 'MediaStop') { onBack(); return true; }
+        if (k === 'Escape' || k === 'GoBack' || k === 'BrowserBack' || k === 'Backspace') {
+            if (!idle && !video.paused && !video.ended && video.currentSrc) { hideNow(); return true; }
+            onBack();
+            return true;
+        }
+        if (act === seek && !idle) {
+            if (k === 'ArrowLeft' || k === 'ArrowRight') { skip(k === 'ArrowRight' ? SKIP_S : -SKIP_S); wake(); return true; }
+            if (k === 'Enter') { toggle(); wake(); return true; }
+            wake();
+            return false; // ↑/↓: tv.js leva para os botões
+        }
+        if (focused) { wake(); return false; }
+        if (player.classList.contains('no-video')) return false; // mensagem de erro, YouTube…: só navegar
+        if (k === 'ArrowLeft' || k === 'ArrowRight') { skip(k === 'ArrowRight' ? SKIP_S : -SKIP_S); wake(); return true; }
+        if (k === 'Enter') { toggle(); wake(); btnPlay.focus({ preventScroll: true }); return true; }
+        if (k === 'ArrowUp' || k === 'ArrowDown') { wake(); seek.focus({ preventScroll: true }); return true; }
+        return false;
+    }
 
     // ---------- teclado ----------
     on(document, 'keydown', (e) => {
         if (e.target.closest('input[type="text"], input[type="search"], textarea, select')) return;
+        if (isTv) { if (tvKey(e)) e.preventDefault(); return; }
         const k = e.key;
         if (k === ' ' || k === 'k' || k === 'K') { e.preventDefault(); toggle(); }
         else if (k === 'ArrowRight' || k === 'l' || k === 'L') { e.preventDefault(); skip(SKIP_S); }

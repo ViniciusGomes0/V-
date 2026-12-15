@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">V+ TV</string>
+    <!-- Endereço que o app abre. Troque aqui se o site mudar de domínio e gere o APK de novo. -->
+    <string name="site_url" translatable="false">https://vplus-sage.vercel.app/</string>
+</resources>

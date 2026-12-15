@@ -2,6 +2,10 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "outputDirectory": "public",
+  "redirects": [
+    { "source": "/tv", "destination": "/app/VPlusTV.apk", "permanent": false },
+    { "source": "/btv", "destination": "/app/VPlusTV.apk", "permanent": false }
+  ],
   "rewrites": [
     { "source": "/api/:path*", "destination": "/api/index?r=:path*" },
     { "source": "/admin", "destination": "/admin/index.html" }
@@ -20,6 +24,14 @@
       "headers": [
         { "key": "X-Robots-Tag", "value": "noindex, nofollow" },
         { "key": "Cache-Control", "value": "no-store" }
+      ]
+    },
+    {
+      "source": "/app/(.*).apk",
+      "headers": [
+        { "key": "Content-Type", "value": "application/vnd.android.package-archive" },
+        { "key": "Content-Disposition", "value": "attachment; filename=VPlusTV.apk" },
+        { "key": "Cache-Control", "value": "no-cache" }
       ]
     },
     {

@@ -236,6 +236,54 @@ async function test(name, fn) {
         assert.equal(rows[0].n, 0);
         assert.equal((await call('POST', `/api/admin/users/${c.user.id}/delete`, { cookie, body: {} })).status, 404);
     });
+    // ---------- perfis ----------
+    let pt1, pt2, pA, pB;
+    await test('perfis: código novo começa sem perfis; cria até 5', async () => {
+        const c1 = (await call('POST', '/api/admin/users', { cookie, body: { label: 'Família 1' } })).json;
+        const c2 = (await call('POST', '/api/admin/users', { cookie, body: { label: 'Família 2' } })).json;
+        pt1 = (await call('POST', '/api/login', { body: { code: c1.code, deviceId: dev() } })).json.token;
+        pt2 = (await call('POST', '/api/login', { body: { code: c2.code, deviceId: dev() } })).json.token;
+        assert.deepEqual((await call('POST', '/api/profiles', { token: pt1, body: {} })).json.profiles, []);
+        const a = await call('POST', '/api/profiles/create', { token: pt1, body: { name: '  Ana  ', avatar: 3 } });
+        assert.equal(a.status, 201); pA = a.json.profile;
+        assert.equal(pA.name, 'Ana'); assert.equal(pA.avatar, 3);
+        pB = (await call('POST', '/api/profiles/create', { token: pt1, body: { name: 'Beto' } })).json.profile;
+        for (let i = 0; i < 3; i++) assert.equal((await call('POST', '/api/profiles/create', { token: pt1, body: { name: 'P' + i } })).status, 201);
+        assert.equal((await call('POST', '/api/profiles/create', { token: pt1, body: { name: 'Sexto' } })).status, 403);
+        assert.equal((await call('POST', '/api/profiles/create', { token: pt1, body: { name: '   ' } })).status, 400);
+        assert.equal((await call('POST', '/api/profiles', { token: pt1, body: {} })).json.profiles.length, 5);
+    });
+    await test('perfis: sem sessão não entra; outro código não vê nem mexe', async () => {
+        assert.equal((await call('POST', '/api/profiles', { body: {} })).status, 401);
+        assert.deepEqual((await call('POST', '/api/profiles', { token: pt2, body: {} })).json.profiles, []);
+        assert.equal((await call('POST', '/api/profiles/update', { token: pt2, body: { id: pA.id, name: 'X' } })).status, 404);
+        assert.equal((await call('POST', '/api/profiles/delete', { token: pt2, body: { id: pA.id } })).status, 404);
+        assert.equal((await call('POST', '/api/library', { token: pt2, body: { profileId: pA.id } })).status, 404);
+        assert.equal((await call('POST', '/api/library/put', { token: pt2, body: { profileId: pA.id, items: [{ id: 'tt1', mtime: 1 }] } })).status, 404);
+    });
+    await test('biblioteca: cada perfil tem a sua; item mais antigo não sobrescreve', async () => {
+        const film = { id: 'tt0111161', type: 'movie', mtime: 1000, timeOffset: 50 };
+        const show = { id: 'tt0903747', type: 'series', mtime: 1000, timeOffset: 10 };
+        assert.equal((await call('POST', '/api/library/put', { token: pt1, body: { profileId: pA.id, items: [film] } })).json.saved, 1);
+        await call('POST', '/api/library/put', { token: pt1, body: { profileId: pB.id, items: [show] } });
+        const a = (await call('POST', '/api/library', { token: pt1, body: { profileId: pA.id } })).json.items;
+        const b = (await call('POST', '/api/library', { token: pt1, body: { profileId: pB.id } })).json.items;
+        assert.deepEqual(a.map((i) => i.id), ['tt0111161']);
+        assert.deepEqual(b.map((i) => i.id), ['tt0903747']);
+        const old = await call('POST', '/api/library/put', { token: pt1, body: { profileId: pA.id, items: [{ ...film, mtime: 500, timeOffset: 1 }] } });
+        assert.equal(old.json.saved, 0);
+        await call('POST', '/api/library/put', { token: pt1, body: { profileId: pA.id, items: [{ ...film, mtime: 2000, timeOffset: 99 }] } });
+        const a2 = (await call('POST', '/api/library', { token: pt1, body: { profileId: pA.id } })).json.items;
+        assert.equal(a2[0].timeOffset, 99);
+    });
+    await test('perfis: renomear e excluir (leva a biblioteca junto)', async () => {
+        const r = await call('POST', '/api/profiles/update', { token: pt1, body: { id: pB.id, name: 'Roberto', avatar: 5 } });
+        assert.equal(r.json.profile.name, 'Roberto');
+        assert.equal((await call('POST', '/api/profiles/delete', { token: pt1, body: { id: pB.id } })).status, 200);
+        const { rows } = await pg.query('select count(*)::int n from library_items where profile_id = $1', [pB.id]);
+        assert.equal(rows[0].n, 0);
+    });
+
     await test('entradas malucas não derrubam a API', async () => {
         assert.equal((await call('POST', '/api/login', { raw: '{nao-e-json' })).status, 400);
         assert.equal((await call('POST', '/api/login', { body: { code: code1, deviceId: 'curto' } })).status, 400);

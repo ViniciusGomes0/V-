@@ -57,7 +57,7 @@ img { display: block; }
 .install-app .label-short { display: none; }
 .dialog [data-install][hidden] { display: none; }
 .ios-share { display: inline-block; transform: rotate(-90deg); }
-.search { margin-left: auto; }
+.search { margin-left: auto; min-width: 0; flex: 0 1 300px; }
 
 .dialog {
     max-width: 480px; padding: 24px 26px; border-radius: 14px;
@@ -68,7 +68,7 @@ img { display: block; }
 .dialog ol { padding-left: 20px; margin: 0 0 18px; display: grid; gap: 8px; }
 .dialog form { text-align: right; }
 .search input {
-    width: 300px; padding: 8px 14px; border-radius: 999px;
+    width: 100%; min-width: 120px; padding: 8px 14px; border-radius: 999px;
     border: 1px solid var(--line); background: var(--bg-2); outline: none;
 }
 .search input:focus { border-color: var(--accent); }
@@ -429,3 +429,114 @@ body { padding-bottom: env(safe-area-inset-bottom); }
 .auth-submit { width: 100%; justify-content: center; padding: 12px; font-size: 16px; margin-top: 4px; }
 .auth-help { margin: 16px 0 0; }
 .logout-btn { margin-left: auto; white-space: nowrap; }
+
+/* ---------- perfis ("Quem está assistindo?") ---------- */
+.avatar {
+    display: inline-grid; place-items: center; flex: none; aspect-ratio: 1; border-radius: 8px;
+    background: linear-gradient(135deg, var(--av), color-mix(in srgb, var(--av) 55%, #000));
+    color: #fff; font-weight: 800; line-height: 1; user-select: none;
+}
+.avatar-sm { width: 30px; font-size: 15px; border-radius: 6px; }
+.avatar-lg { width: clamp(84px, 16vw, 128px); font-size: clamp(36px, 7vw, 56px); border-radius: 12px; }
+.avatar-add { background: transparent; border: 2px dashed var(--line); color: var(--muted); font-weight: 400; }
+
+.profile-btn { margin-left: auto; padding: 0; border: 2px solid transparent; border-radius: 9px; background: none; cursor: pointer; line-height: 0; }
+.profile-btn:hover, .profile-btn:focus-visible { border-color: var(--accent); outline: none; }
+.profile-btn:not([hidden]) + .logout-btn { margin-left: 0; }
+
+.profiles-screen { width: min(100%, 760px); text-align: center; }
+.profiles-screen h1 { margin: 18px 0 28px; font-size: clamp(24px, 4vw, 34px); }
+.profile-grid { display: flex; flex-wrap: wrap; justify-content: center; gap: clamp(14px, 3vw, 28px); margin-bottom: 30px; }
+.profile-tile {
+    position: relative; display: flex; flex-direction: column; align-items: center; gap: 10px;
+    background: none; border: 0; padding: 0; color: var(--muted); cursor: pointer; font: inherit;
+}
+.profile-tile .avatar { border: 3px solid transparent; box-sizing: border-box; transition: border-color .15s, transform .15s; }
+.profile-tile:hover .avatar, .profile-tile:focus-visible .avatar { border-color: var(--text); transform: translateY(-2px); }
+.profile-tile:hover, .profile-tile:focus-visible { color: var(--text); outline: none; }
+.profile-tile .avatar-add { border: 2px dashed var(--line); }
+.profile-tile.add:hover .avatar-add { border-style: solid; border-color: var(--text); color: var(--text); }
+.profile-tile.managing .avatar { opacity: .55; }
+.profile-pencil {
+    position: absolute; top: 0; left: 0; right: 0; aspect-ratio: 1; display: grid; place-items: center;
+    font-size: 34px; color: #fff; pointer-events: none;
+}
+.profile-name { max-width: 128px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
+.profiles-manage { letter-spacing: .06em; text-transform: uppercase; font-size: 13px; }
+
+.profile-form .profile-preview { margin: 6px 0 18px; }
+.avatar-picker { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; border: 0; padding: 0; margin: 14px 0 0; }
+.avatar-picker legend { width: 100%; text-align: left; color: var(--muted); font-size: 13px; margin-bottom: 8px; padding: 0; }
+.swatch { cursor: pointer; }
+.swatch input { position: absolute; opacity: 0; pointer-events: none; }
+.swatch span { display: block; width: 28px; height: 28px; border-radius: 50%; background: var(--av); border: 3px solid transparent; box-shadow: 0 0 0 1px var(--line); }
+.swatch input:checked + span { border-color: var(--text); }
+.swatch input:focus-visible + span { box-shadow: 0 0 0 2px var(--accent); }
+.profile-cancel, .profile-remove { display: block; margin: 14px auto 0; }
+.profile-remove { color: var(--bad); }
+.auth-input.profile-input { text-transform: none; letter-spacing: normal; text-align: left; font-family: inherit; }
+
+/* ---------- modo TV (controle remoto: js/tv.js) ---------- */
+/* Item com foco bem visível de longe; margens para a borda que algumas TVs cortam (overscan). */
+html.is-tv { scroll-padding-top: 90px; scrollbar-width: none; }
+html.is-tv::-webkit-scrollbar, .is-tv .row-scroll::-webkit-scrollbar { display: none; }
+.is-tv { font-size: 16px; }
+.is-tv .topbar { padding-left: 48px; padding-right: 48px; padding-top: 18px; }
+.is-tv .page { padding: 28px 48px 80px; }
+.is-tv .detail-main { padding: 36px 32px 80px 48px; }
+.is-tv .streams { padding-right: 48px; }
+.is-tv .install-app, .is-tv .install-app:not([hidden]) { display: none; }
+
+.is-tv :focus { outline: none; }
+.is-tv a:focus, .is-tv button:focus, .is-tv select:focus, .is-tv input:focus, .is-tv textarea:focus, .is-tv [tabindex]:focus {
+    outline: 3px solid #fff; outline-offset: 3px;
+}
+.is-tv .topbar nav a:focus { background: var(--accent); color: #fff; outline-offset: 2px; }
+.is-tv .lang-picker:focus-within { border-color: #fff; }
+.is-tv .lang-picker select:focus { outline: none; }
+.is-tv .btn:focus { outline-offset: 3px; }
+.is-tv .search input:focus, .is-tv .install input:focus, .is-tv .auth-input:focus { outline-offset: 2px; border-color: #fff; }
+
+/* Fileiras de capas: espaço para a capa crescer sem ser cortada. */
+.is-tv .row-scroll { padding: 12px 10px 16px; margin: -12px -10px 0; scrollbar-width: none; scroll-padding-inline: 48px; }
+.is-tv .grid { padding: 8px; margin: -8px; }
+.is-tv .card:focus { outline: none; }
+.is-tv .card:focus .poster,
+.is-tv .continue-card .poster.resume:focus {
+    transform: scale(1.07); border-color: #fff; outline: none;
+    box-shadow: 0 0 0 3px #fff, 0 14px 30px rgba(0, 0, 0, .65);
+}
+.is-tv .card:focus .card-title { color: #fff; }
+.is-tv .continue-card .poster.resume:focus .play-overlay { opacity: 1; background: rgba(0, 0, 0, .35); }
+.is-tv .continue-card .poster.resume:focus .play-circle { transform: scale(1.1); background: var(--accent); }
+.is-tv .continue-meta:focus { outline-offset: 2px; border-radius: 6px; }
+
+.is-tv .ep:focus { background: var(--bg-3); border-color: #fff; outline: none; }
+.is-tv a.stream:focus { background: var(--bg-2); border-color: #fff; box-shadow: 0 0 0 2px #fff; outline: none; }
+.is-tv .episodes select:focus { outline-offset: 2px; }
+
+/* Player: sem volume nem tela cheia (o app já ocupa a tela; volume é o da TV). */
+.is-tv .player-top { padding: 28px 48px 16px; }
+.is-tv .pc { padding: 40px 48px 32px; }
+.is-tv .pc-volume, .is-tv [data-pc="fullscreen"], .is-tv [data-pc="cast"] { display: none !important; }
+.is-tv .pc-btn { width: 52px; height: 52px; }
+.is-tv .pc-btn:focus { background: #fff; color: #000; outline: none; }
+.is-tv .pc-select:focus-within { background: #fff; color: #000; }
+.is-tv .pc-select:focus-within select { color: #000; }
+.is-tv .pc-select select:focus { outline: none; }
+.is-tv .pc-progress:focus-within .pc-track { height: 8px; }
+.is-tv .pc-seek:focus { outline: none; }
+.is-tv .pc-progress:focus-within .pc-seek::-webkit-slider-thumb { opacity: 1; transform: scale(1.4); }
+.is-tv .pc-time { font-size: 16px; }
+.is-tv .icon-btn:focus { background: #fff; color: #000; outline: none; }
+.is-tv .up-next { right: 48px; bottom: 140px; }
+.is-tv .up-next-go:focus, .is-tv .up-next-close:focus { outline: 3px solid #fff; outline-offset: 2px; }
+.is-tv .player-flash { font-size: 20px; padding: 10px 22px; }
+
+/* TV com resolução maior (1280+ px de largura útil): capas e textos um pouco maiores. */
+@media (min-width: 1200px) {
+    .is-tv .row-scroll { grid-auto-columns: 170px; }
+    .is-tv .grid { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
+}
+.is-tv .swatch input:focus + span { box-shadow: 0 0 0 3px #fff; }
+.is-tv .profile-tile:focus { outline-offset: 4px; border-radius: 14px; }

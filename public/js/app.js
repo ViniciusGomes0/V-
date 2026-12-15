@@ -1,5 +1,6 @@
 // V+ — telas e roteamento (o papel do stremio-web: só desenha o estado do store).
 
+import { isTv } from './tv.js'; // antes de tudo: liga o modo TV (controle remoto)
 import { createStore } from './store.js';
 import { streamKind, hasResource, fetchResource, supports, CINEMETA_URL } from './addons.js';
 import { esc, safeUrl, encodePayload, decodePayload, patchList, formatTime } from './util.js';
@@ -8,6 +9,7 @@ import { playable, nextVideo, pickSimilarStream, findNextEpisode } from './episo
 import { t, lang, LANGS, setLang, applyStaticTranslations, formatDate } from './i18n.js';
 import { displayName, requestTitles, onTitles } from './titles.js';
 import { requireLogin } from './auth.js';
+import { chooseProfile, startLibrarySync } from './profiles.js';
 
 const store = createStore();
 const view = document.getElementById('view');
@@ -31,6 +33,7 @@ function parseRoute() {
 }
 
 let route = parseRoute();
+let lastBoardLoad = 0;
 let mounted = null; // { name, key, update(state), destroy() }
 
 const href = {
@@ -41,7 +44,10 @@ const href = {
 function loadRoute() {
     const { ctx } = store.getState();
     if (!ctx.ready) return;
-    if (route.name === 'board') store.dispatch({ type: 'LoadBoard' });
+    if (route.name === 'board') {
+        lastBoardLoad = Date.now();
+        store.dispatch({ type: 'LoadBoard' });
+    }
     if (route.name === 'search') store.dispatch({ type: 'LoadSearch', query: route.query });
     if (route.name === 'detail') {
         const d = store.getState().detail;
@@ -594,7 +600,7 @@ function showInstallHelp(kind) {
     if ('serviceWorker' in navigator && window.isSecureContext) {
         navigator.serviceWorker.register('/sw.js').catch(() => {});
     }
-    if (isStandalone()) return; // já está aberto como app instalado
+    if (isStandalone() || isTv) return; // já está aberto como app instalado (ou numa TV)
 
     btn.hidden = false;
     // installerUrl vem de app-info.json: "/download/VPlus.exe" no servidor local ou o link do GitHub Releases.
@@ -720,6 +726,32 @@ window.vplus = { store, hasResource };
 
 // Nada do app roda antes de a pessoa entrar com o código de acesso (veja auth.js).
 await requireLogin();
+// Depois do código, "Quem está assistindo?": cada perfil tem a sua biblioteca (veja profiles.js).
+const profile = await chooseProfile();
+startLibrarySync(profile, store);
 
 render();
 store.dispatch({ type: 'Init' });
+startAutoRefresh();
+
+// ---------------------------------------------------------------------------
+// Atualização automática: o app pode ficar aberto dias (PC, TV, celular em segundo
+// plano). De tempos em tempos o Início busca de novo os catálogos (lançamentos,
+// "nos cinemas", em alta) e os manifests dos addons — sem a pessoa fazer nada.
+// ---------------------------------------------------------------------------
+function startAutoRefresh() {
+    const BOARD_EVERY_MS = 30 * 60 * 1000;      // linhas do Início
+    const ADDONS_EVERY_MS = 6 * 60 * 60 * 1000; // manifests (ex.: o Cinemeta passar a oferecer o ano novo)
+    let lastAddonsLoad = Date.now();
+    const tick = () => {
+        if (document.visibilityState !== 'visible' || !store.getState().ctx.ready) return;
+        if (Date.now() - lastAddonsLoad > ADDONS_EVERY_MS) {
+            lastAddonsLoad = Date.now();
+            store.dispatch({ type: 'Init' }); // termina em Reload → recarrega a tela atual
+            return;
+        }
+        if (route.name === 'board' && Date.now() - lastBoardLoad > BOARD_EVERY_MS) loadRoute();
+    };
+    setInterval(tick, 5 * 60 * 1000);
+    document.addEventListener('visibilitychange', tick); // voltou para o app depois de um tempo
+}

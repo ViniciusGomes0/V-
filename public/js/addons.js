@@ -9,7 +9,10 @@ export const DEFAULT_ADDON_URLS = [CINEMETA_URL, DEMO_ADDON_URL];
 
 const MANIFEST_PATH = '/manifest.json';
 const REQUEST_TIMEOUT_MS = 15000;
-const cache = new Map();
+// Respostas ficam guardadas por pouco tempo: o app pode ficar aberto dias (PC, TV)
+// e os catálogos de lançamentos mudam todo dia.
+const CACHE_TTL_MS = 20 * 60 * 1000;
+const cache = new Map(); // url → { promise, at }
 
 /** Aceita https://…/manifest.json e links stremio://…/manifest.json. */
 export function normalizeTransportUrl(input) {
@@ -22,7 +25,8 @@ export function normalizeTransportUrl(input) {
 }
 
 async function fetchJSON(url) {
-    if (cache.has(url)) return cache.get(url);
+    const hit = cache.get(url);
+    if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.promise;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     const promise = fetch(url, { signal: controller.signal })
@@ -31,8 +35,9 @@ async function fetchJSON(url) {
             return resp.json();
         })
         .finally(() => clearTimeout(timer));
-    cache.set(url, promise);
-    promise.catch(() => cache.delete(url)); // erros não ficam em cache
+    const entry = { promise, at: Date.now() };
+    cache.set(url, entry);
+    promise.catch(() => { if (cache.get(url) === entry) cache.delete(url); }); // erros não ficam em cache
     return promise;
 }
 

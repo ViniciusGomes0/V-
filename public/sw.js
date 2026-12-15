@@ -3,13 +3,14 @@
 // (então cada deploy na Vercel chega na hora). Sem internet, abre a última versão
 // guardada. Vídeos, addons de outros sites e APIs externas não passam por aqui.
 
-const CACHE = 'vplus-shell-v3';
+const CACHE = 'vplus-shell-v6';
 const SHELL = [
     '/',
     '/index.html',
     '/css/style.css',
     '/js/app.js',
     '/js/store.js',
+    '/js/releases.js',
     '/js/addons.js',
     '/js/player.js',
     '/js/util.js',
@@ -20,6 +21,8 @@ const SHELL = [
     '/js/tv-cast.js',
     '/js/episodes.js',
     '/js/auth.js',
+    '/js/profiles.js',
+    '/js/tv.js',
     '/icon-192.png',
     '/manifest.webmanifest'
 ];

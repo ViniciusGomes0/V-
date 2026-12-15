@@ -122,14 +122,34 @@ function deviceName() {
     const os = /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : /iPhone|iPad|iPod/.test(ua) ? 'iOS'
         : /Mac OS X/.test(ua) ? 'macOS' : /Linux/.test(ua) ? 'Linux' : 'Outro';
     if (desktop) return `App ${os}`;
+    if (/VPlusTV/.test(ua)) return 'TV box (app V+ TV)';
     const browser = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Firefox\//.test(ua) ? 'Firefox'
         : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Navegador';
     return `${os} · ${browser}`;
 }
 
+// Chamada autenticada usada pelos perfis e pela biblioteca. Sessão recusada → volta ao login.
+export async function apiPost(path, body, { keepalive = false } = {}) {
+    const token = localStorage.getItem(KEY.token);
+    const res = await fetch(`${apiBase}/api/${path}`, {
+        method: 'POST',
+        keepalive,
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(body || {})
+    });
+    let data = null;
+    try { data = await res.json(); } catch { /* sem corpo */ }
+    if (res.status === 401) endSession('ended');
+    return { status: res.status, data };
+}
+
 function endSession(message) {
     localStorage.removeItem(KEY.token);
     localStorage.removeItem(KEY.checked);
+    // Perfis ficam no servidor; neste aparelho só some a lista guardada e o perfil escolhido.
+    localStorage.removeItem('vplus.profiles');
+    sessionStorage.removeItem('vplus.profile.active');
+    Object.keys(localStorage).filter((k) => k.startsWith('vplus.library.p')).forEach((k) => localStorage.removeItem(k));
     if (message) sessionStorage.setItem('vplus.auth.notice', message);
     location.reload();
 }

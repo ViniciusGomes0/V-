@@ -31,4 +31,23 @@ create table if not exists attempts (
     at  timestamptz not null default now()
 );
 create index if not exists attempts_key_idx on attempts (key, at);
+
+-- Perfis (estilo Netflix): cada código de acesso tem até 5, cada um com o seu histórico.
+create table if not exists profiles (
+    id         integer generated always as identity primary key,
+    user_id    integer     not null references users(id) on delete cascade,
+    name       text        not null,
+    avatar     integer     not null default 0 check (avatar between 0 and 11),
+    created_at timestamptz not null default now()
+);
+create index if not exists profiles_user_idx on profiles (user_id);
+
+-- Biblioteca / "Continuar assistindo" de cada perfil (um item por filme ou série).
+create table if not exists library_items (
+    profile_id integer not null references profiles(id) on delete cascade,
+    meta_id    text    not null,
+    data       jsonb   not null,
+    mtime      bigint  not null,
+    primary key (profile_id, meta_id)
+);
 `;

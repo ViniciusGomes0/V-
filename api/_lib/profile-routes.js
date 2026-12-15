@@ -1,0 +1,134 @@
+'use strict';
+// Perfis (estilo Netflix) e a biblioteca de cada perfil. Tudo autenticado pelo mesmo token
+// de aparelho do login por código: um código só enxerga os próprios perfis.
+const { HttpError, send, readJson, requireJson } = require('./http');
+const { query } = require('./db');
+const S = require('./security');
+
+const MAX_PROFILES = 5;
+const MAX_ITEMS_PER_PUT = 50;
+const MAX_ITEM_BYTES = 24 * 1024;
+const META_ID = /^[\w:.\-]{1,200}$/;
+
+// Mesma regra do ping: sessão não revogada, vista nos últimos 30 dias, usuário liberado.
+async function sessionUserId(req) {
+    const token = S.bearer(req);
+    const rows = await query(
+        `select u.id from sessions s join users u on u.id = s.user_id
+         where s.token_hash = $1 and s.revoked_at is null
+           and s.last_seen_at > now() - interval '${S.SESSION_DAYS} days'
+           and not u.blocked and (u.expires_at is null or u.expires_at > now())`,
+        [S.sha256(token)]
+    );
+    if (!rows.length) throw new HttpError(401, 'unauthorized', 'Sessão encerrada.');
+    return rows[0].id;
+}
+
+function cleanName(v) {
+    const name = String(v || '').replace(/[\u0000-\u001f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 20);
+    if (!name) throw new HttpError(400, 'bad_name', 'Dê um nome ao perfil.');
+    return name;
+}
+
+function cleanAvatar(v) {
+    const n = Number(v);
+    return Number.isInteger(n) && n >= 0 && n <= 11 ? n : 0;
+}
+
+function profileId(v) {
+    const n = Number(v);
+    if (!Number.isInteger(n) || n <= 0) throw new HttpError(400, 'bad_request', 'Perfil inválido.');
+    return n;
+}
+
+async function ownProfile(userId, id) {
+    const [p] = await query('select id from profiles where id = $1 and user_id = $2', [id, userId]);
+    if (!p) throw new HttpError(404, 'not_found', 'Perfil não encontrado.');
+    return p.id;
+}
+
+const publicProfile = (p) => ({ id: p.id, name: p.name, avatar: p.avatar });
+
+async function list(req, res) {
+    requireJson(req);
+    const userId = await sessionUserId(req);
+    const rows = await query('select id, name, avatar from profiles where user_id = $1 order by id', [userId]);
+    send(res, 200, { profiles: rows.map(publicProfile), max: MAX_PROFILES });
+}
+
+async function create(req, res) {
+    requireJson(req);
+    const userId = await sessionUserId(req);
+    const body = await readJson(req);
+    const name = cleanName(body.name);
+    // A contagem vai na mesma instrução do insert: dois cliques seguidos não passam do limite.
+    const rows = await query(
+        `insert into profiles (user_id, name, avatar)
+         select $1, $2, $3
+         where (select count(*) from profiles where user_id = $1) < $4
+         returning id, name, avatar`,
+        [userId, name, cleanAvatar(body.avatar), MAX_PROFILES]
+    );
+    if (!rows.length) throw new HttpError(403, 'profile_limit', `Limite de ${MAX_PROFILES} perfis.`);
+    send(res, 201, { profile: publicProfile(rows[0]) });
+}
+
+async function update(req, res) {
+    requireJson(req);
+    const userId = await sessionUserId(req);
+    const body = await readJson(req);
+    const rows = await query(
+        'update profiles set name = $3, avatar = $4 where id = $1 and user_id = $2 returning id, name, avatar',
+        [profileId(body.id), userId, cleanName(body.name), cleanAvatar(body.avatar)]
+    );
+    if (!rows.length) throw new HttpError(404, 'not_found', 'Perfil não encontrado.');
+    send(res, 200, { profile: publicProfile(rows[0]) });
+}
+
+async function remove(req, res) {
+    requireJson(req);
+    const userId = await sessionUserId(req);
+    const body = await readJson(req);
+    const rows = await query('delete from profiles where id = $1 and user_id = $2 returning id', [profileId(body.id), userId]);
+    if (!rows.length) throw new HttpError(404, 'not_found', 'Perfil não encontrado.');
+    send(res, 200, { ok: true });
+}
+
+// Biblioteca inteira de um perfil (o app junta com a cópia local, item mais recente vence).
+async function libraryGet(req, res) {
+    requireJson(req);
+    const userId = await sessionUserId(req);
+    const body = await readJson(req);
+    const id = await ownProfile(userId, profileId(body.profileId));
+    const rows = await query('select data from library_items where profile_id = $1', [id]);
+    send(res, 200, { items: rows.map((r) => (typeof r.data === 'string' ? JSON.parse(r.data) : r.data)) });
+}
+
+// Grava itens alterados. Só substitui o que está no banco se o item enviado for mais novo.
+async function libraryPut(req, res) {
+    requireJson(req);
+    const userId = await sessionUserId(req);
+    const body = await readJson(req, 512 * 1024);
+    const id = await ownProfile(userId, profileId(body.profileId));
+    const items = Array.isArray(body.items) ? body.items : [];
+    if (items.length > MAX_ITEMS_PER_PUT) throw new HttpError(413, 'too_large', 'Itens demais de uma vez.');
+    let saved = 0;
+    for (const item of items) {
+        if (!item || typeof item !== 'object' || !META_ID.test(String(item.id || ''))) continue;
+        const mtime = Number(item.mtime);
+        if (!Number.isFinite(mtime) || mtime <= 0) continue;
+        const json = JSON.stringify(item);
+        if (json.length > MAX_ITEM_BYTES) continue;
+        const r = await query(
+            `insert into library_items (profile_id, meta_id, data, mtime) values ($1, $2, $3::jsonb, $4)
+             on conflict (profile_id, meta_id) do update set data = excluded.data, mtime = excluded.mtime
+             where library_items.mtime < excluded.mtime
+             returning meta_id`,
+            [id, item.id, json, Math.floor(mtime)]
+        );
+        saved += r.length;
+    }
+    send(res, 200, { ok: true, saved });
+}
+
+module.exports = { list, create, update, remove, libraryGet, libraryPut, MAX_PROFILES };
