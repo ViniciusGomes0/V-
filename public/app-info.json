@@ -3,5 +3,6 @@
   "desktop": false,
   "repo": "ViniciusGomes0/V-",
   "branch": "main",
-  "installerUrl": "https://github.com/ViniciusGomes0/V-/releases/latest/download/VPlus.exe"
+  "installerUrl": "https://github.com/ViniciusGomes0/V-/releases/latest/download/VPlus.exe",
+  "tvVersion": "1.0.1"
 }

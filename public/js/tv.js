@@ -8,6 +8,8 @@
 // Liga sozinho dentro do app V+ TV (APK) e em navegadores de TV. Para testar no PC:
 // abra o site com ?tv=1 (e ?tv=0 para desligar).
 
+import { t } from './i18n.js';
+
 const params = new URLSearchParams(location.search);
 if (params.has('tv')) localStorage.setItem('vplus.tv', params.get('tv') === '0' ? '0' : '1');
 const forced = localStorage.getItem('vplus.tv');
@@ -26,6 +28,112 @@ export function keepAwake(on) {
 }
 
 if (isTv) setup();
+if (isTvApp) watchUpdates();
+
+// ---------------------------------------------------------------------------
+// Atualizações no app da TV (a mesma regra do app do Windows: aviso "Reiniciar para atualizar").
+//  - Site novo na Vercel: os arquivos do site mudaram → aviso; OK recarrega com a versão nova.
+//  - APK novo (só quando muda o código Android): aviso com o caminho no Downloader.
+// Nunca aparece no meio de um filme: espera a pessoa sair do player.
+// ---------------------------------------------------------------------------
+function watchUpdates() {
+    const CHECK_MS = 5 * 60 * 1000;
+    const banner = document.getElementById('update-banner');
+    if (!banner) return;
+    const text = banner.querySelector('.update-text');
+    const go = banner.querySelector('button:not(.update-later)');
+    const later = banner.querySelector('.update-later');
+    const known = new Map();      // arquivo do site → etiqueta (ETag) da versão aberta agora
+    let pending = null;           // 'site' | { apk: versão }
+    let dismissed = '';
+    let before = null;            // item que tinha o foco antes do aviso (volta para ele ao fechar)
+    const close = () => {
+        dismissed = banner.dataset.key;
+        banner.hidden = true;
+        if (before?.isConnected) before.focus({ preventScroll: true });
+        before = null;
+    };
+
+    // Arquivos do próprio site que esta tela carregou (index, css, js).
+    const siteFiles = () => {
+        const list = new Set(['/']);
+        for (const e of performance.getEntriesByType('resource')) {
+            try {
+                const u = new URL(e.name);
+                if (u.origin === location.origin && /\.(js|css)$/.test(u.pathname)) list.add(u.pathname);
+            } catch { /* endereço estranho */ }
+        }
+        return [...list];
+    };
+    const tagOf = async (path) => {
+        const r = await fetch(path, { method: 'HEAD', cache: 'no-store' });
+        if (!r.ok) throw new Error(String(r.status));
+        const tag = r.headers.get('etag') || r.headers.get('last-modified');
+        if (tag) return tag;
+        // Servidor sem ETag (ex.: o de desenvolvimento): compara o próprio conteúdo.
+        const body = await (await fetch(path, { cache: 'no-store' })).text();
+        let h = 5381;
+        for (let i = 0; i < body.length; i++) h = ((h * 33) ^ body.charCodeAt(i)) >>> 0;
+        return `${body.length}:${h}`;
+    };
+    const newer = (a, b) => {
+        const pa = String(a).split('.').map(Number);
+        const pb = String(b).split('.').map(Number);
+        for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+        return false;
+    };
+
+    async function check() {
+        if (document.hidden || !navigator.onLine) return;
+        try {
+            // APK
+            const info = await (await fetch('/app-info.json', { cache: 'no-store' })).json();
+            const mine = bridge?.version?.();
+            if (info.tvVersion && mine && newer(info.tvVersion, mine)) pending = { apk: info.tvVersion };
+            // Site
+            if (!pending) {
+                for (const path of siteFiles()) {
+                    const tag = await tagOf(path);
+                    if (!known.has(path)) known.set(path, tag);
+                    else if (known.get(path) !== tag) { pending = 'site'; break; }
+                }
+            }
+        } catch { /* sem internet ou servidor no meio de um deploy: tenta de novo depois */ }
+        show();
+    }
+
+    function show() {
+        if (!pending || document.body.classList.contains('is-player')) return;
+        const key = pending === 'site' ? 'site' : `apk:${pending.apk}`;
+        if (key === dismissed || !banner.hidden) return;
+        if (pending === 'site') {
+            text.textContent = t('update.ready');
+            go.textContent = t('update.restart');
+        } else {
+            text.textContent = t('update.tvApp', { v: pending.apk });
+            go.textContent = t('dialog.ok');
+        }
+        banner.dataset.key = key;
+        banner.hidden = false;
+        before = document.activeElement !== document.body ? document.activeElement : null;
+        go.focus({ preventScroll: true }); // um OK no controle e pronto
+    }
+
+    go.addEventListener('click', () => {
+        if (banner.dataset.key === 'site') {
+            go.disabled = true;
+            go.textContent = t('update.restarting');
+            location.reload();
+        } else close();
+    });
+    later.addEventListener('click', close);
+
+    // Primeira leitura depois que a tela carregou; depois a cada 5 min, ao voltar para o app e ao sair de um filme.
+    setTimeout(check, 4000);
+    setInterval(check, CHECK_MS);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+    window.addEventListener('hashchange', () => setTimeout(show, 300));
+}
 
 function setup() {
     // No app de TV o site é desenhado sempre com 960 px de largura e o app amplia para a tela toda:
@@ -198,7 +306,13 @@ function setup() {
         try { (act && act !== document.body ? act : document.body).dispatchEvent(ev); } finally { inBack = false; }
         if (ev.defaultPrevented) return 'handled';
         const name = routeName(location.hash);
-        if (name === 'player') { act?.blur?.(); return 'handled'; }
+        if (name === 'player') {
+            // YouTube/embed (sem os controles do V+): Voltar sai do vídeo pelo botão ← do topo.
+            const back = document.querySelector('.player-top a.icon-btn');
+            if (back) location.hash = back.getAttribute('href');
+            else act?.blur?.();
+            return 'handled';
+        }
         if (name === 'detail') { location.hash = listHash; return 'handled'; }
         if (name !== 'board') { location.hash = '#/'; return 'handled'; }
         // No Início: primeiro sobe para o menu; aí sim sai.

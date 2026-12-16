@@ -171,6 +171,13 @@ for (const out of OUT) {
     fs.copyFileSync(w('VPlusTV.apk'), out);
 }
 fs.writeFileSync(VERSION_FILE, JSON.stringify(version, null, 2) + '\n');
+// O site avisa as TVs com APK mais velho que existe versão nova (js/tv.js lê tvVersion).
+const INFO = path.join(ROOT, 'public', 'app-info.json');
+const info = JSON.parse(fs.readFileSync(INFO, 'utf8'));
+if (info.tvVersion !== version.name) {
+    info.tvVersion = version.name;
+    fs.writeFileSync(INFO, JSON.stringify(info, null, 2) + '\n');
+}
 const kb = Math.round(fs.statSync(OUT[0]).size / 1024);
 console.log(`✓ APK pronto (${kb} KB): dist/VPlusTV.apk e public/app/VPlusTV.apk`);
 console.log('  Depois do deploy, na TV: Downloader → digite  vplus-sage.vercel.app/tv');
