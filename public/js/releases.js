@@ -60,7 +60,11 @@ async function hasStreams(addons, id) {
         .then((r) => (Array.isArray(r?.streams) && r.streams.length ? true : Promise.reject()))
     );
     if (!checks.length) return false;
-    return Promise.any(checks).then(() => true, () => (failed ? null : false));
+    // Primeira que achar fonte responde (Promise.any feito à mão: TV box com Chrome < 85 não tem).
+    return new Promise((resolve) => {
+        let left = checks.length;
+        checks.forEach((c) => c.then(() => resolve(true), () => { if (--left === 0) resolve(failed ? null : false); }));
+    });
 }
 
 async function mapLimit(items, limit, fn) {

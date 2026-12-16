@@ -10,6 +10,18 @@
 
 import { t } from './i18n.js';
 
+// Navegador antigo (Chrome < 84, ex.: TV box com WebView 83) não entende "gap" em flex:
+// marca o <html> e o CSS usa margens no lugar (veja .no-flex-gap no style.css).
+(function detectFlexGap() {
+    const box = document.createElement('div');
+    box.style.cssText = 'display:flex;flex-direction:column;row-gap:1px;position:absolute;visibility:hidden';
+    box.append(document.createElement('div'), document.createElement('div'));
+    document.documentElement.append(box);
+    const ok = box.scrollHeight === 1;
+    box.remove();
+    if (!ok) document.documentElement.classList.add('no-flex-gap');
+})();
+
 const params = new URLSearchParams(location.search);
 if (params.has('tv')) localStorage.setItem('vplus.tv', params.get('tv') === '0' ? '0' : '1');
 const forced = localStorage.getItem('vplus.tv');
@@ -194,9 +206,17 @@ function setup() {
         }
         el.focus({ preventScroll: true });
         if (el.closest('.topbar')) window.scrollTo({ top: 0, behavior: 'smooth' });
-        else if (el.closest('.streams')) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); // coluna fixa: não rola a página
+        else if (el.closest('.streams')) scrollInside(el.closest('.streams'), el); // coluna fixa: rola só ela, não a página
         else if (!el.closest('.player')) el.scrollIntoView({ block: center ? 'center' : 'nearest', inline: 'nearest', behavior: 'smooth' });
         remember(el);
+    }
+
+    // Rola só a caixa (sem mexer na página): scrollIntoView em navegador antigo rola tudo.
+    function scrollInside(box, el) {
+        const b = box.getBoundingClientRect();
+        const r = el.getBoundingClientRect();
+        if (r.bottom > b.bottom - 16) box.scrollTop += r.bottom - b.bottom + 16;
+        else if (r.top < b.top + 60) box.scrollTop -= b.top + 60 - r.top;
     }
 
     function remember(el) {
@@ -349,7 +369,7 @@ function setup() {
                 return;
             }
             if (act?.type === 'radio' || act?.type === 'checkbox') { e.preventDefault(); act.click(); return; }
-            if (act?.tagName === 'LABEL' || act?.matches?.('[tabindex]:not(a, button)')) { e.preventDefault(); act.click(); }
+            if (act?.tagName === 'LABEL' || (act?.matches?.('[tabindex]') && !act.matches('a, button'))) { e.preventDefault(); act.click(); }
             return;
         }
         if (BACK_KEYS.has(e.key)) {

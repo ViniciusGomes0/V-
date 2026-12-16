@@ -112,8 +112,8 @@ img { display: block; }
 }
 .poster.landscape { aspect-ratio: 16 / 9; }
 .card:hover .poster { transform: translateY(-3px); border-color: var(--accent); }
-.poster img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1; }
-.poster-fallback { position: absolute; inset: 0; display: grid; place-items: center; font-size: 42px; font-weight: 700; color: var(--line); }
+.poster img { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1; }
+.poster-fallback { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: grid; place-items: center; font-size: 42px; font-weight: 700; color: var(--line); }
 .progress { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: rgba(0,0,0,.6); z-index: 2; }
 .progress i { display: block; height: 100%; background: var(--accent); }
 .badge-watched { position: absolute; top: 6px; right: 6px; z-index: 2; width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; background: var(--ok); color: #062; font-size: 13px; font-weight: 800; }
@@ -124,7 +124,7 @@ img { display: block; }
 .continue-card .poster.resume { display: block; width: 100%; padding: 0; cursor: pointer; font: inherit; color: inherit; transition: transform .15s, border-color .15s; }
 .continue-card:hover .poster { transform: none; }
 .continue-card .poster.resume:hover, .continue-card .poster.resume:focus-visible { transform: translateY(-3px); border-color: var(--accent); outline: none; }
-.play-overlay { position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; background: linear-gradient(to top, rgba(0,0,0,.55), rgba(0,0,0,.05) 60%); opacity: .85; transition: opacity .15s, background .15s; }
+.play-overlay { position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: 2; display: grid; place-items: center; background: linear-gradient(to top, rgba(0,0,0,.55), rgba(0,0,0,.05) 60%); opacity: .85; transition: opacity .15s, background .15s; }
 .play-circle { width: 54px; height: 54px; border-radius: 50%; display: grid; place-items: center; background: rgba(124, 92, 255, .85); box-shadow: 0 6px 20px rgba(0,0,0,.45); transition: transform .15s, background .15s; }
 .play-circle svg { width: 26px; height: 26px; fill: #fff; margin-left: 3px; }
 .poster.resume:hover .play-overlay, .poster.resume:focus-visible .play-overlay { opacity: 1; background: rgba(0,0,0,.35); }
@@ -147,7 +147,7 @@ img { display: block; }
 /* ---------- detalhe ---------- */
 .detail { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 400px; min-height: calc(100vh - 61px); }
 .backdrop {
-    position: absolute; inset: 0; z-index: 0; background-size: cover; background-position: center top; opacity: .22;
+    position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: 0; background-size: cover; background-position: center top; opacity: .22;
     mask-image: linear-gradient(to bottom, #000 0%, transparent 85%);
     -webkit-mask-image: linear-gradient(to bottom, #000 0%, transparent 85%);
 }
@@ -198,7 +198,7 @@ a.stream:hover { border-color: var(--accent); }
 .install input:focus { border-color: var(--accent); }
 .addon { display: flex; gap: 16px; align-items: flex-start; padding: 16px; margin-top: 12px; border-radius: var(--radius); background: var(--bg-2); border: 1px solid var(--line); }
 .addon-logo { position: relative; width: 52px; height: 52px; flex: none; border-radius: 10px; overflow: hidden; background: var(--bg-3); display: grid; place-items: center; font-weight: 700; color: var(--muted); }
-.addon-logo img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.addon-logo img { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; object-fit: cover; }
 .addon-info { flex: 1; min-width: 0; }
 .addon-info h3 { font-size: 16px; }
 .addon-info p { margin: 4px 0; }
@@ -211,7 +211,7 @@ a.stream:hover { border-color: var(--accent); }
 /* ---------- player ---------- */
 body.is-player { overflow: hidden; }
 body.is-player .topbar { display: none; }
-.player { position: fixed; inset: 0; background: #000; display: flex; flex-direction: column; }
+.player { position: fixed; top: 0; right: 0; bottom: 0; left: 0; background: #000; display: flex; flex-direction: column; }
 .player-top { display: flex; align-items: center; gap: 14px; padding: 10px 18px; background: linear-gradient(#000c, #0000); position: absolute; top: 0; left: 0; right: 0; z-index: 2; transition: opacity .3s; }
 .icon-btn { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 50%; background: #fff1; font-size: 20px; }
 .icon-btn:hover { background: #fff3; }
@@ -305,8 +305,8 @@ body { padding-bottom: env(safe-area-inset-bottom); }
 .pc-progress { position: relative; height: 18px; display: flex; align-items: center; margin: 0 4px 6px; }
 .pc-track { position: absolute; left: 0; right: 0; height: 4px; border-radius: 4px; background: rgba(255, 255, 255, .22); overflow: hidden; transition: height .15s; }
 .pc-progress:hover .pc-track { height: 6px; }
-.pc-buffered { position: absolute; inset: 0 auto 0 0; width: 0; background: rgba(255, 255, 255, .35); }
-.pc-played { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--pc-fill); }
+.pc-buffered { position: absolute; top: 0; right: auto; bottom: 0; left: 0; width: 0; background: rgba(255, 255, 255, .35); }
+.pc-played { position: absolute; top: 0; right: auto; bottom: 0; left: 0; width: 0; background: var(--pc-fill); }
 .pc-seek, .pc-vol { -webkit-appearance: none; appearance: none; background: transparent; margin: 0; cursor: pointer; }
 .pc-seek { position: relative; width: 100%; height: 18px; }
 .pc-seek::-webkit-slider-runnable-track { height: 18px; background: transparent; }
@@ -334,7 +334,7 @@ body { padding-bottom: env(safe-area-inset-bottom); }
 .pc-select option, .pc-select optgroup { background: #1b1824; color: #fff; }
 
 /* centro: play grande quando pausado e indicador de carregamento */
-.pc-center { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; z-index: 1; }
+.pc-center { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: grid; place-items: center; pointer-events: none; z-index: 1; }
 .pc-big { width: 84px; height: 84px; display: grid; place-items: center; border-radius: 50%; background: rgba(0, 0, 0, .55); color: #fff; opacity: 0; transform: scale(.9); transition: opacity .2s, transform .2s; grid-area: 1 / 1; }
 .pc-big svg { width: 42px; height: 42px; margin-left: 4px; }
 .player.is-paused:not(.is-loading) .pc-big { opacity: 1; transform: scale(1); pointer-events: auto; cursor: pointer; }
@@ -394,7 +394,7 @@ body { padding-bottom: env(safe-area-inset-bottom); }
 }
 .up-next-go:hover { background: #ffffff3d; }
 .up-next-go:disabled { cursor: progress; }
-.up-next-bar { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--accent); transition: width .1s linear; }
+.up-next-bar { position: absolute; top: 0; right: auto; bottom: 0; left: 0; width: 0; background: var(--accent); transition: width .1s linear; }
 .up-next-text { position: relative; }
 .up-next-close { flex-shrink: 0; width: 30px; height: 30px; border-radius: 50%; border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 14px; }
 .up-next-close:hover { background: #fff2; color: var(--text); }
@@ -405,7 +405,7 @@ body { padding-bottom: env(safe-area-inset-bottom); }
 
 /* ---------- login por código (js/auth.js) ---------- */
 .auth-overlay {
-    position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 20px; overflow-y: auto;
+    position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 1000; display: grid; place-items: center; padding: 20px; overflow-y: auto;
     background: radial-gradient(900px 500px at 50% -10%, rgba(124, 92, 255, .22), transparent 70%), var(--bg);
 }
 .auth-card {
@@ -554,3 +554,36 @@ html.is-tv::-webkit-scrollbar, .is-tv .row-scroll::-webkit-scrollbar { display: 
 /* Título da capa sempre por cima da sombra da capa em destaque. */
 .is-tv .card-title, .is-tv .card-sub { position: relative; z-index: 1; }
 .is-tv .card .card-title { margin-top: 12px; }
+
+/* ---------- TV box com navegador antigo (Chrome < 88, ex.: BTV com WebView 83) ---------- */
+/* Sem aspect-ratio: as capas ficariam com altura zero. Mesma proporção pelo truque do padding. */
+@supports not (aspect-ratio: 1 / 1) {
+    .poster { height: 0; padding-top: 150%; }
+    .poster.landscape { padding-top: 56.25%; }
+    .poster.resume { height: 0; }
+    .ep-thumb { height: 79px; }
+    .avatar-sm { height: 30px; }
+    .avatar-lg, .profile-pencil { height: clamp(84px, 16vw, 128px); }
+}
+/* Chrome < 86 não monta <fieldset> em flex: as cores do perfil ficavam uma embaixo da outra. */
+@supports not (aspect-ratio: 1 / 1) {
+    .avatar-picker { display: block; text-align: center; }
+    .avatar-picker .swatch { display: inline-block; margin: 4px; }
+    .avatar-picker legend { display: block; }
+}
+
+/* Sem gap em flex (Chrome < 84): o mesmo espaçamento com margens. Só vale com a classe no <html>. */
+.no-flex-gap .topbar > * + *:not(.search) { margin-left: 20px; }
+.no-flex-gap .topbar nav > * + *, .no-flex-gap .lang-picker > * + *, .no-flex-gap .pc-select > * + * { margin-left: 4px; }
+.no-flex-gap .btn > * + *, .no-flex-gap .pc-row > * + * { margin-left: 6px; }
+.no-flex-gap .actions > * + *, .no-flex-gap .install > * + * { margin-left: 10px; }
+.no-flex-gap .row-head > * + *, .no-flex-gap .continue-actions > * + * { margin-left: 12px; }
+.no-flex-gap .ep > * + *, .no-flex-gap .player-top > * + *, .no-flex-gap .update-banner > * + *, .no-flex-gap .up-next > * + * { margin-left: 14px; }
+.no-flex-gap .addon > * + * { margin-left: 16px; }
+.no-flex-gap .meta-head > * + * { margin-left: 28px; }
+.no-flex-gap .pc-row > .pc-spacer + * { margin-left: 0; }
+.no-flex-gap .profile-tile > * + * { margin-top: 10px; }
+.no-flex-gap .tv-device > * + * { margin-top: 2px; }
+.no-flex-gap .genres > *, .no-flex-gap .tags > * { margin: 0 6px 6px 0; }
+.no-flex-gap .tv-actions > * { margin: 0 8px 8px 0; }
+.no-flex-gap .profile-grid > * { margin: 0 12px 16px; }

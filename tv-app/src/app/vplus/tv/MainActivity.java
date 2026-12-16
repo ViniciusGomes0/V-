@@ -35,8 +35,8 @@ import android.widget.Toast;
  */
 public class MainActivity extends Activity {
     private static final String EXIT_HINT = "Aperte Voltar de novo para sair";
-    /** O site usa recursos do Chrome 89+ (2021). TV box com WebView mais velho mostra uma tela preta. */
-    private static final int MIN_CHROME = 89;
+    /** O site funciona a partir do Chrome 80 (testado num Chromium 80; a BTV vem com o 83 e não atualiza). */
+    private static final int MIN_CHROME = 80;
 
     private WebView web;
     private String home;

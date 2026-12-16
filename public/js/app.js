@@ -725,14 +725,17 @@ onTitles((ids) => {
 window.vplus = { store, hasResource };
 
 // Nada do app roda antes de a pessoa entrar com o código de acesso (veja auth.js).
-await requireLogin();
-// Depois do código, "Quem está assistindo?": cada perfil tem a sua biblioteca (veja profiles.js).
-const profile = await chooseProfile();
-startLibrarySync(profile, store);
+// Função async em vez de "await" solto no módulo: TV box com navegador antigo (Chrome < 89) não entende o solto.
+(async () => {
+    await requireLogin();
+    // Depois do código, "Quem está assistindo?": cada perfil tem a sua biblioteca (veja profiles.js).
+    const profile = await chooseProfile();
+    startLibrarySync(profile, store);
 
-render();
-store.dispatch({ type: 'Init' });
-startAutoRefresh();
+    render();
+    store.dispatch({ type: 'Init' });
+    startAutoRefresh();
+})();
 
 // ---------------------------------------------------------------------------
 // Atualização automática: o app pode ficar aberto dias (PC, TV, celular em segundo

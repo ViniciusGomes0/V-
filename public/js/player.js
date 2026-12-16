@@ -17,7 +17,7 @@ const PREFERRED_LANGS = { 'pt-BR': ['pob', 'por', 'pt-br', 'pt', 'eng', 'en', 's
 let hlsLoader = null;
 function loadHlsJs() {
     if (window.Hls) return Promise.resolve(window.Hls);
-    hlsLoader ??= new Promise((resolve, reject) => {
+    hlsLoader = hlsLoader ?? new Promise((resolve, reject) => {
         const s = document.createElement('script');
         s.src = HLS_JS_URL;
         s.onload = () => resolve(window.Hls);
@@ -286,7 +286,7 @@ export function mountPlayer(root, payload, store) {
         return /dual|multi/.test(txt) ? 'dual' : /dublad|dubbed|\bdub\b/.test(txt) ? 'dub' : /legendad|subbed|\bleg\b/.test(txt) ? 'leg' : '';
     };
     let altsPromise = null;
-    const getAlts = () => (altsPromise ??= (async () => {
+    const getAlts = () => (altsPromise = altsPromise ?? (async () => {
         const addon = store.getState().ctx.addons.find((a) => a.transportUrl === transportUrl);
         if (!addon) return [];
         const resp = await fetchResource(addon, 'stream', preview.type, videoId).catch(() => null);
@@ -497,7 +497,7 @@ export function mountPlayer(root, payload, store) {
         let lastTick = 0;
         let noNext = false;
 
-        const resolveNext = () => (target ??= (async () => {
+        const resolveNext = () => (target = target ?? (async () => {
             const state = store.getState();
             const nx = next?.videoId ? next : await findNextEpisode(state, preview.type, preview.id, videoId).catch(() => undefined);
             if (!nx) return { next: null, payload: null };
