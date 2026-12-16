@@ -587,3 +587,12 @@ html.is-tv::-webkit-scrollbar, .is-tv .row-scroll::-webkit-scrollbar { display: 
 .no-flex-gap .genres > *, .no-flex-gap .tags > * { margin: 0 6px 6px 0; }
 .no-flex-gap .tv-actions > * { margin: 0 8px 8px 0; }
 .no-flex-gap .profile-grid > * { margin: 0 12px 16px; }
+
+/* ---------- TV leve (TV box fraca, ex.: BTV13) ---------- */
+/* Sem rolagem animada, sem desfoque e sem transições: cada aperto do controle responde na hora. */
+html.is-tv, .is-tv * { scroll-behavior: auto !important; }
+.is-tv * { transition: none !important; }
+.is-tv .topbar { -webkit-backdrop-filter: none; backdrop-filter: none; background: #0e0c14; }
+.is-tv .card:focus .poster,
+.is-tv .continue-card .poster.resume:focus { box-shadow: 0 0 0 3px #fff; }
+.is-tv .update-banner, .is-tv .toast { box-shadow: none; }

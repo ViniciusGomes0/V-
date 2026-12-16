@@ -31,6 +31,8 @@ async function route(req, res) {
         if (method === 'POST' && path === 'profiles/delete') return profiles.remove(req, res);
         if (method === 'POST' && path === 'library') return profiles.libraryGet(req, res);
         if (method === 'POST' && path === 'library/put') return profiles.libraryPut(req, res);
+        if (method === 'POST' && path === 'addons') return profiles.addonsGet(req, res);
+        if (method === 'POST' && path === 'addons/put') return profiles.addonsPut(req, res);
         throw new HttpError(404, 'not_found', 'Rota não encontrada.');
     }
 

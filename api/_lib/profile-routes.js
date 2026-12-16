@@ -136,4 +136,49 @@ async function libraryPut(req, res) {
     send(res, 200, { ok: true, saved });
 }
 
-module.exports = { list, create, update, remove, libraryGet, libraryPut, MAX_PROFILES };
+// ---------------------------------------------------------------------------
+// Addons da conta: a lista de endereços (manifest.json) vale para todos os aparelhos e perfis.
+// Quem gravou por último ganha (mtime do aparelho que mudou a lista).
+// ---------------------------------------------------------------------------
+const MAX_ADDONS = 30;
+const MAX_ADDON_URL = 4096;
+
+function cleanAddonUrls(v) {
+    if (!Array.isArray(v) || v.length > MAX_ADDONS) throw new HttpError(400, 'bad_addons', 'Lista de addons inválida.');
+    const out = [];
+    for (const raw of v) {
+        const s = String(raw || '');
+        let u;
+        try { u = new URL(s); } catch { throw new HttpError(400, 'bad_addons', 'Endereço de addon inválido.'); }
+        if (!/^https?:$/.test(u.protocol) || s.length > MAX_ADDON_URL) throw new HttpError(400, 'bad_addons', 'Endereço de addon inválido.');
+        if (!out.includes(s)) out.push(s);
+    }
+    return out;
+}
+
+async function addonsGet(req, res) {
+    requireJson(req);
+    const userId = await sessionUserId(req);
+    const [row] = await query('select urls, mtime from account_addons where user_id = $1', [userId]);
+    if (!row) return send(res, 200, { urls: null, mtime: 0 });
+    send(res, 200, { urls: typeof row.urls === 'string' ? JSON.parse(row.urls) : row.urls, mtime: Number(row.mtime) });
+}
+
+async function addonsPut(req, res) {
+    requireJson(req);
+    const userId = await sessionUserId(req);
+    const body = await readJson(req, 160 * 1024);
+    const urls = cleanAddonUrls(body.urls);
+    const mtime = Math.floor(Number(body.mtime));
+    if (!Number.isFinite(mtime) || mtime <= 0) throw new HttpError(400, 'bad_request', 'Data inválida.');
+    await query(
+        `insert into account_addons (user_id, urls, mtime) values ($1, $2::jsonb, $3)
+         on conflict (user_id) do update set urls = excluded.urls, mtime = excluded.mtime
+         where account_addons.mtime <= excluded.mtime`,
+        [userId, JSON.stringify(urls), mtime]
+    );
+    const [row] = await query('select urls, mtime from account_addons where user_id = $1', [userId]);
+    send(res, 200, { urls: typeof row.urls === 'string' ? JSON.parse(row.urls) : row.urls, mtime: Number(row.mtime) });
+}
+
+module.exports = { list, create, update, remove, libraryGet, libraryPut, addonsGet, addonsPut, MAX_PROFILES };

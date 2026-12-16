@@ -10,6 +10,7 @@ import { t, lang, LANGS, setLang, applyStaticTranslations, formatDate } from './
 import { displayName, requestTitles, onTitles } from './titles.js';
 import { requireLogin } from './auth.js';
 import { chooseProfile, startLibrarySync } from './profiles.js';
+import { pullAccountAddons, watchAddonChanges } from './addon-sync.js';
 
 const store = createStore();
 const view = document.getElementById('view');
@@ -124,7 +125,7 @@ function catalogRow(row, library) {
     if (row.status === 'loading') body = `<div class="row-scroll">${'<div class="card skeleton"><div class="poster"></div></div>'.repeat(8)}</div>`;
     else if (row.status === 'error') body = `<p class="muted small">${esc(t('row.loadFailed', { e: row.error }))}</p>`;
     else if (!row.metas.length) body = `<p class="muted small">${esc(t('row.noResults'))}</p>`;
-    else body = `<div class="row-scroll">${row.metas.slice(0, 40).map((m) => posterCard({ type: row.catalog.type, ...m }, library)).join('')}</div>`;
+    else body = `<div class="row-scroll">${row.metas.slice(0, isTv ? 20 : 40).map((m) => posterCard({ type: row.catalog.type, ...m }, library)).join('')}</div>`;
     return `
         <section class="row">
             <header class="row-head">
@@ -728,6 +729,9 @@ window.vplus = { store, hasResource };
 // Função async em vez de "await" solto no módulo: TV box com navegador antigo (Chrome < 89) não entende o solto.
 (async () => {
     await requireLogin();
+    // Addons são da conta: o que foi configurado em outro aparelho já vale aqui (veja addon-sync.js).
+    await pullAccountAddons(store);
+    watchAddonChanges(store);
     // Depois do código, "Quem está assistindo?": cada perfil tem a sua biblioteca (veja profiles.js).
     const profile = await chooseProfile();
     startLibrarySync(profile, store);

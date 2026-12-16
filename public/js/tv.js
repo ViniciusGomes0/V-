@@ -186,6 +186,9 @@ function setup() {
     }
 
     const candidates = (root = scope()) => [...root.querySelectorAll(FOCUSABLE)].filter(usable);
+    // Sem filtrar: o filtro (estilo de cada item) só roda em quem pode ganhar. TV box fraca agradece.
+    const all = (root = scope()) => root.querySelectorAll(FOCUSABLE);
+    const firstUsable = (root) => { for (const el of all(root)) if (usable(el)) return el; return null; };
 
     function keyOf(el) {
         if (!el) return null;
@@ -205,9 +208,10 @@ function setup() {
             el.dataset.tvLock = '1';
         }
         el.focus({ preventScroll: true });
-        if (el.closest('.topbar')) window.scrollTo({ top: 0, behavior: 'smooth' });
+        // Rolagem sem animação: na TV box a animação atrasa o contorno branco e trava.
+        if (el.closest('.topbar')) window.scrollTo(0, 0);
         else if (el.closest('.streams')) scrollInside(el.closest('.streams'), el); // coluna fixa: rola só ela, não a página
-        else if (!el.closest('.player')) el.scrollIntoView({ block: center ? 'center' : 'nearest', inline: 'nearest', behavior: 'smooth' });
+        else if (!el.closest('.player')) el.scrollIntoView({ block: center ? 'center' : 'nearest', inline: 'nearest' });
         remember(el);
     }
 
@@ -229,11 +233,13 @@ function setup() {
         return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
     };
 
-    function best(from, dir, list) {
+    function best(from, dir, list, skip = null) {
         let winner = null;
         let bestScore = Infinity;
         for (const el of list) {
+            if (el === skip) continue;
             const r = rectOf(el);
+            if (r.right - r.left < 2) continue; // escondido (sem tamanho)
             let main, gap, offset;
             if (dir === 'right' || dir === 'left') {
                 main = dir === 'right' ? r.left - from.right : from.left - r.right;
@@ -247,22 +253,30 @@ function setup() {
                 offset = Math.abs(r.cx - from.cx);
             }
             const score = Math.max(0, main) + gap * 4 + offset * 0.15;
-            if (score < bestScore) { bestScore = score; winner = el; }
+            if (score < bestScore && el !== skip && usable(el)) { bestScore = score; winner = el; }
         }
         return winner;
     }
 
     function firstIn(root) {
-        const list = candidates(root);
         const vh = window.innerHeight;
-        return list.find((el) => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= vh; }) || list[0] || null;
+        let first = null;
+        for (const el of all(root)) {
+            const r = el.getBoundingClientRect();
+            if (r.bottom < 0 || r.width < 2) continue;
+            if (r.top > vh && first) break;
+            if (!usable(el)) continue;
+            if (r.top >= 0 && r.bottom <= vh) return el;
+            first = first || el;
+        }
+        return first;
     }
 
     function move(dir) {
         const act = document.activeElement;
         const root = scope();
         if (!act || act === document.body || !root.contains(act) || !usable(act)) {
-            const el = (lastRect && best(lastRect, dir, candidates(root))) || (root === document.body ? firstIn(view) : null) || firstIn(root);
+            const el = (lastRect && best(lastRect, dir, all(root))) || (root === document.body ? firstIn(view) : null) || firstIn(root);
             if (el) focusEl(el);
             return !!el;
         }
@@ -270,18 +284,18 @@ function setup() {
         // Dentro de uma fileira de capas, esquerda/direita não pula para outra fileira.
         const row = act.closest('.row-scroll');
         if (row && (dir === 'left' || dir === 'right')) {
-            const el = best(from, dir, candidates(row));
+            const el = best(from, dir, all(row), act);
             if (el) focusEl(el, { center: false });
             return true;
         }
-        let list = candidates(root).filter((el) => el !== act);
+        const list = all(root);
         // O topo fica grudado na tela: só vira destino quando não há mais nada acima.
         if (dir === 'up' && !act.closest('.topbar')) {
-            const content = list.filter((el) => !el.closest('.topbar'));
-            const el = best(from, dir, content);
+            const content = [...list].filter((el) => !el.closest('.topbar'));
+            const el = best(from, dir, content, act);
             if (el) { focusEl(el); return true; }
         }
-        const el = best(from, dir, list);
+        const el = best(from, dir, list, act);
         if (el) focusEl(el);
         return !!el;
     }
@@ -422,13 +436,14 @@ function setup() {
             }
             return;
         }
-        if (lastFocused?.isConnected && view.contains(lastFocused)) memory.set(prevHash, { key: keyOf(lastFocused), y: docY(lastFocused) });
+        if (lastFocused?.isConnected && view.contains(lastFocused)) memory.set(prevHash, { key: keyOf(lastFocused), y: docY(lastFocused), rows: shownRows });
         const name = routeName(currentHash);
         if (['board', 'search', 'library', 'addons'].includes(name)) listHash = currentHash;
         lastFocused = null;
         lastRect = null;
         // Este listener roda antes de a tela nova ser desenhada: o foco ainda está na tela antiga.
         autoFocused = document.activeElement;
+        showRows(memory.get(currentHash)?.rows || FIRST_ROWS, true);
         wanted = name === 'player' ? null : wantFor(currentHash, memory.get(currentHash));
         if (wanted) setTimeout(placeFocus, 0); // depois de o app desenhar a tela nova
     });
@@ -457,7 +472,7 @@ function setup() {
             return;
         }
         // Fileiras carregam fora de ordem: enquanto a pessoa não mexer, o foco fica no primeiro item da tela.
-        const first = candidates(view)[0];
+        const first = firstUsable(view);
         if (first && first !== autoFocused) {
             focusEl(first);
             autoFocused = first;
@@ -503,6 +518,28 @@ function setup() {
             else recoverFocus();
         });
     }).observe(document.body, { childList: true, subtree: true });
+
+    // ---------- fileiras aos poucos (como a Netflix) ----------
+    // O Início tem dezenas de fileiras (centenas de capas). Com todas na tela, cada aperto faz a
+    // TV box recalcular a página inteira (~4x mais lento). Ficam visíveis só as primeiras; ao
+    // descer, aparecem mais, sempre com algumas de folga abaixo do foco.
+    const FIRST_ROWS = 6;
+    const AHEAD = 3;
+    const rowStyle = document.createElement('style');
+    document.head.append(rowStyle);
+    let shownRows = 0;
+    function showRows(n, reset = false) {
+        if (!reset && n <= shownRows) return;
+        shownRows = n;
+        rowStyle.textContent = `.is-tv #rows > :nth-child(n+${n + 1}) { display: none; }`;
+    }
+    showRows(FIRST_ROWS, true);
+    document.addEventListener('focusin', (e) => {
+        const row = e.target.closest && e.target.closest('#rows > *');
+        if (!row) return;
+        const idx = Array.prototype.indexOf.call(row.parentNode.children, row);
+        if (idx + AHEAD >= shownRows) showRows(idx + AHEAD + 4);
+    });
 
     // Primeira tela.
     wanted = routeName(currentHash) === 'player' ? null : wantFor(currentHash, null);

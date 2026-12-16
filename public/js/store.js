@@ -154,7 +154,9 @@ export function update(state, msg) {
                     try {
                         return { transportUrl, manifest: await fetchManifest(transportUrl) };
                     } catch {
-                        return saved.find((a) => a.transportUrl === transportUrl) || null;
+                        // Sem internet: usa o manifest guardado (se houver; endereço vindo da conta pode não ter).
+                        const old = saved.find((a) => a.transportUrl === transportUrl);
+                        return old && old.manifest ? old : null;
                     }
                 }));
                 dispatch({ type: 'AddonsLoaded', addons: results.filter(Boolean) });
@@ -164,6 +166,12 @@ export function update(state, msg) {
         case 'AddonsLoaded': {
             save(STORAGE.addons, msg.addons);
             return { state: { ...state, ctx: { ...state.ctx, addons: msg.addons, ready: true } }, effects: [(d) => d({ type: 'Reload' })] };
+        }
+        case 'SetAddonUrls': {
+            // Lista da conta (addon-sync.js): reaproveita os manifests já guardados; o Init busca o resto.
+            const addons = msg.urls.map((u) => state.ctx.addons.find((a) => a.transportUrl === u) || { transportUrl: u, manifest: null });
+            save(STORAGE.addons, addons);
+            return { state: { ...state, ctx: { ...state.ctx, addons } }, effects: [] };
         }
         case 'Reload':
             // reemitido para a tela atual se recarregar (ex.: addons mudaram)

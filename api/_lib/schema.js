@@ -50,4 +50,11 @@ create table if not exists library_items (
     mtime      bigint  not null,
     primary key (profile_id, meta_id)
 );
+
+-- Addons instalados, por conta (código de acesso): configurou num aparelho, vale em todos.
+create table if not exists account_addons (
+    user_id integer primary key references users(id) on delete cascade,
+    urls    jsonb  not null,
+    mtime   bigint not null
+);
 `;
