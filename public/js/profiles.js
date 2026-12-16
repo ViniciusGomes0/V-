@@ -11,7 +11,7 @@ import { esc } from './util.js';
 const KEY = {
     list: 'vplus.profiles',                // última lista vinda do servidor (para abrir sem internet)
     active: 'vplus.profile.active',        // sessionStorage: perfil escolhido nesta aba/abertura do app
-    legacy: 'vplus.library'                // biblioteca antiga, de antes dos perfis
+    legacy: 'vplus.library'                // biblioteca antiga, de antes dos perfis (só é apagada)
 };
 const libKey = (id) => `vplus.library.p${id}`;
 
@@ -317,6 +317,7 @@ function wireProfileButton(profile) {
 // Biblioteca do perfil: cópia local + servidor. Cada item tem mtime; o mais novo vence.
 // ---------------------------------------------------------------------------
 const PUSH_DELAY_MS = 4000;
+const CLOCK_SLACK_MS = 10 * 60 * 1000; // mesma folga do servidor (profile-routes.js)
 const RETRY_MS = 30000;
 const BATCH = 50;
 let current = null;          // perfil ativo
@@ -353,13 +354,13 @@ export async function startLibrarySync(profile, store) {
     const key = libKey(profile.id);
     const local = load(localStorage, key, {});
 
-    // Biblioteca de antes dos perfis: vai para o primeiro perfil escolhido neste aparelho.
-    const legacy = load(localStorage, KEY.legacy, null);
-    if (legacy && typeof legacy === 'object') {
-        for (const [id, item] of Object.entries(legacy)) {
-            if (!local[id] || (local[id].mtime || 0) < (item.mtime || 0)) { local[id] = item; pending.set(id, item); }
-        }
-        localStorage.removeItem(KEY.legacy);
+    // A biblioteca de antes dos perfis não tem dono (era do aparelho, não da conta): não vai
+    // para perfil nenhum. Antes ela ia para o primeiro perfil escolhido aqui, de qualquer conta.
+    localStorage.removeItem(KEY.legacy);
+    // Um perfil não assistiu nada antes de existir: o que for mais velho veio dessa migração antiga.
+    if (profile.createdAt) {
+        const minMtime = profile.createdAt - CLOCK_SLACK_MS;
+        for (const [id, item] of Object.entries(local)) if (!((item?.mtime || 0) >= minMtime)) delete local[id];
     }
 
     localStorage.setItem(key, JSON.stringify(local));

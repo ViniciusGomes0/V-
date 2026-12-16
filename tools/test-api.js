@@ -262,19 +262,31 @@ async function test(name, fn) {
         assert.equal((await call('POST', '/api/library/put', { token: pt2, body: { profileId: pA.id, items: [{ id: 'tt1', mtime: 1 }] } })).status, 404);
     });
     await test('biblioteca: cada perfil tem a sua; item mais antigo não sobrescreve', async () => {
-        const film = { id: 'tt0111161', type: 'movie', mtime: 1000, timeOffset: 50 };
-        const show = { id: 'tt0903747', type: 'series', mtime: 1000, timeOffset: 10 };
+        const T = Date.now();
+        const film = { id: 'tt0111161', type: 'movie', mtime: T, timeOffset: 50 };
+        const show = { id: 'tt0903747', type: 'series', mtime: T, timeOffset: 10 };
         assert.equal((await call('POST', '/api/library/put', { token: pt1, body: { profileId: pA.id, items: [film] } })).json.saved, 1);
         await call('POST', '/api/library/put', { token: pt1, body: { profileId: pB.id, items: [show] } });
         const a = (await call('POST', '/api/library', { token: pt1, body: { profileId: pA.id } })).json.items;
         const b = (await call('POST', '/api/library', { token: pt1, body: { profileId: pB.id } })).json.items;
         assert.deepEqual(a.map((i) => i.id), ['tt0111161']);
         assert.deepEqual(b.map((i) => i.id), ['tt0903747']);
-        const old = await call('POST', '/api/library/put', { token: pt1, body: { profileId: pA.id, items: [{ ...film, mtime: 500, timeOffset: 1 }] } });
+        const old = await call('POST', '/api/library/put', { token: pt1, body: { profileId: pA.id, items: [{ ...film, mtime: T - 500, timeOffset: 1 }] } });
         assert.equal(old.json.saved, 0);
-        await call('POST', '/api/library/put', { token: pt1, body: { profileId: pA.id, items: [{ ...film, mtime: 2000, timeOffset: 99 }] } });
+        await call('POST', '/api/library/put', { token: pt1, body: { profileId: pA.id, items: [{ ...film, mtime: T + 1000, timeOffset: 99 }] } });
         const a2 = (await call('POST', '/api/library', { token: pt1, body: { profileId: pA.id } })).json.items;
         assert.equal(a2[0].timeOffset, 99);
+    });
+    await test('histórico de antes do perfil existir não entra (nem de outra conta/aparelho)', async () => {
+        const p = (await call('POST', '/api/profiles', { token: pt1, body: {} })).json.profiles.find((x) => x.id === pA.id);
+        assert.ok(p.createdAt > 0, 'perfil informa quando foi criado');
+        const antigo = { id: 'tt0099785', type: 'movie', mtime: p.createdAt - 24 * 3600 * 1000, timeOffset: 30 };
+        assert.equal((await call('POST', '/api/library/put', { token: pt1, body: { profileId: pA.id, items: [antigo] } })).json.saved, 0);
+        // Item antigo que já estava no banco (migração errada de antes) é apagado ao ler.
+        await pg.query('insert into library_items (profile_id, meta_id, data, mtime) values ($1, $2, $3::jsonb, $4)', [pA.id, antigo.id, JSON.stringify(antigo), antigo.mtime]);
+        const a = (await call('POST', '/api/library', { token: pt1, body: { profileId: pA.id } })).json.items;
+        assert.ok(!a.some((i) => i.id === antigo.id));
+        assert.ok(a.some((i) => i.id === 'tt0111161'), 'o que o perfil assistiu continua');
     });
     await test('perfis: renomear e excluir (leva a biblioteca junto)', async () => {
         const r = await call('POST', '/api/profiles/update', { token: pt1, body: { id: pB.id, name: 'Roberto', avatar: 5 } });

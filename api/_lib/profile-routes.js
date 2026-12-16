@@ -9,6 +9,10 @@ const MAX_PROFILES = 5;
 const MAX_ITEMS_PER_PUT = 50;
 const MAX_ITEM_BYTES = 24 * 1024;
 const META_ID = /^[\w:.\-]{1,200}$/;
+// Um perfil não pode ter assistido algo antes de existir. Itens mais velhos que o perfil
+// vieram de outro lugar (ex.: histórico antigo do aparelho) e são recusados/apagados.
+// A folga cobre relógio de aparelho um pouco atrasado.
+const CLOCK_SLACK_MS = 10 * 60 * 1000;
 
 // Mesma regra do ping: sessão não revogada, vista nos últimos 30 dias, usuário liberado.
 async function sessionUserId(req) {
@@ -42,17 +46,17 @@ function profileId(v) {
 }
 
 async function ownProfile(userId, id) {
-    const [p] = await query('select id from profiles where id = $1 and user_id = $2', [id, userId]);
+    const [p] = await query('select id, created_at from profiles where id = $1 and user_id = $2', [id, userId]);
     if (!p) throw new HttpError(404, 'not_found', 'Perfil não encontrado.');
-    return p.id;
+    return { id: p.id, minMtime: new Date(p.created_at).getTime() - CLOCK_SLACK_MS };
 }
 
-const publicProfile = (p) => ({ id: p.id, name: p.name, avatar: p.avatar });
+const publicProfile = (p) => ({ id: p.id, name: p.name, avatar: p.avatar, createdAt: new Date(p.created_at).getTime() });
 
 async function list(req, res) {
     requireJson(req);
     const userId = await sessionUserId(req);
-    const rows = await query('select id, name, avatar from profiles where user_id = $1 order by id', [userId]);
+    const rows = await query('select id, name, avatar, created_at from profiles where user_id = $1 order by id', [userId]);
     send(res, 200, { profiles: rows.map(publicProfile), max: MAX_PROFILES });
 }
 
@@ -66,7 +70,7 @@ async function create(req, res) {
         `insert into profiles (user_id, name, avatar)
          select $1, $2, $3
          where (select count(*) from profiles where user_id = $1) < $4
-         returning id, name, avatar`,
+         returning id, name, avatar, created_at`,
         [userId, name, cleanAvatar(body.avatar), MAX_PROFILES]
     );
     if (!rows.length) throw new HttpError(403, 'profile_limit', `Limite de ${MAX_PROFILES} perfis.`);
@@ -78,7 +82,7 @@ async function update(req, res) {
     const userId = await sessionUserId(req);
     const body = await readJson(req);
     const rows = await query(
-        'update profiles set name = $3, avatar = $4 where id = $1 and user_id = $2 returning id, name, avatar',
+        'update profiles set name = $3, avatar = $4 where id = $1 and user_id = $2 returning id, name, avatar, created_at',
         [profileId(body.id), userId, cleanName(body.name), cleanAvatar(body.avatar)]
     );
     if (!rows.length) throw new HttpError(404, 'not_found', 'Perfil não encontrado.');
@@ -99,7 +103,8 @@ async function libraryGet(req, res) {
     requireJson(req);
     const userId = await sessionUserId(req);
     const body = await readJson(req);
-    const id = await ownProfile(userId, profileId(body.profileId));
+    const { id, minMtime } = await ownProfile(userId, profileId(body.profileId));
+    await query('delete from library_items where profile_id = $1 and mtime < $2', [id, minMtime]);
     const rows = await query('select data from library_items where profile_id = $1', [id]);
     send(res, 200, { items: rows.map((r) => (typeof r.data === 'string' ? JSON.parse(r.data) : r.data)) });
 }
@@ -109,14 +114,14 @@ async function libraryPut(req, res) {
     requireJson(req);
     const userId = await sessionUserId(req);
     const body = await readJson(req, 512 * 1024);
-    const id = await ownProfile(userId, profileId(body.profileId));
+    const { id, minMtime } = await ownProfile(userId, profileId(body.profileId));
     const items = Array.isArray(body.items) ? body.items : [];
     if (items.length > MAX_ITEMS_PER_PUT) throw new HttpError(413, 'too_large', 'Itens demais de uma vez.');
     let saved = 0;
     for (const item of items) {
         if (!item || typeof item !== 'object' || !META_ID.test(String(item.id || ''))) continue;
         const mtime = Number(item.mtime);
-        if (!Number.isFinite(mtime) || mtime <= 0) continue;
+        if (!Number.isFinite(mtime) || mtime < minMtime) continue; // mais velho que o perfil
         const json = JSON.stringify(item);
         if (json.length > MAX_ITEM_BYTES) continue;
         const r = await query(
