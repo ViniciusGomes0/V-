@@ -257,6 +257,12 @@ public class MainActivity extends Activity {
             });
         }
 
+        /** "Sair do app" (aviso de atualização): fecha o app; ao abrir de novo, já carrega a versão nova. */
+        @JavascriptInterface
+        public void exit() {
+            runOnUiThread(() -> finishAndRemoveTask());
+        }
+
         @JavascriptInterface
         public String version() {
             return versionName();

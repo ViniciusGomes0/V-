@@ -114,10 +114,47 @@ function watchUpdates() {
         show();
     }
 
+    // TV (controle remoto): no meio da tela, "Clique em Reiniciar para atualizar", com
+    // "Sair do app" e "Reiniciar" (roxo, já selecionado).
+    function siteModal() {
+        if (document.querySelector('.tv-update')) return;
+        const d = document.createElement('dialog');
+        d.className = 'tv-update';
+        d.innerHTML = '<div class="auth-brand">V<span>+</span></div><h2></h2><p class="muted"></p>'
+            + '<div class="tv-update-actions"><button class="btn ghost" type="button" data-u="exit"></button>'
+            + '<button class="btn" type="button" data-u="restart"></button></div>';
+        d.querySelector('h2').textContent = t('update.tvModal');
+        d.querySelector('p').textContent = t('update.tvModalSub');
+        const exit = d.querySelector('[data-u="exit"]');
+        const restart = d.querySelector('[data-u="restart"]');
+        exit.textContent = t('update.exitApp');
+        restart.textContent = t('update.restartShort');
+        restart.addEventListener('click', () => {
+            restart.disabled = true;
+            restart.textContent = t('update.restarting');
+            location.reload();
+        });
+        exit.addEventListener('click', () => {
+            if (bridge?.exit) bridge.exit(); // app 1.0.3+: fecha o app; ao abrir de novo já vem atualizado
+            else d.close();                  // app mais antigo: só fecha o aviso
+        });
+        // Fechou sem reiniciar (Voltar ou app antigo): não insiste até a próxima atualização.
+        d.addEventListener('close', () => {
+            dismissed = 'site';
+            d.remove();
+            if (before?.isConnected) before.focus({ preventScroll: true });
+        });
+        before = document.activeElement !== document.body ? document.activeElement : null;
+        document.body.append(d);
+        d.showModal();
+        restart.focus({ preventScroll: true });
+    }
+
     function show() {
         if (!pending || document.body.classList.contains('is-player')) return;
         const key = pending === 'site' ? 'site' : `apk:${pending.apk}`;
         if (key === dismissed || !banner.hidden) return;
+        if (pending === 'site') return siteModal();
         if (pending === 'site') {
             text.textContent = t('update.ready');
             go.textContent = t('update.restart');

@@ -596,3 +596,19 @@ html.is-tv, .is-tv * { scroll-behavior: auto !important; }
 .is-tv .card:focus .poster,
 .is-tv .continue-card .poster.resume:focus { box-shadow: 0 0 0 3px #fff; }
 .is-tv .update-banner, .is-tv .toast { box-shadow: none; }
+
+/* Aviso de atualização na TV: no meio da tela (js/tv.js, siteModal). */
+.tv-update {
+    border: 1px solid var(--line); border-radius: 18px; background: var(--bg-2); color: var(--text);
+    padding: 36px 44px 32px; text-align: center; max-width: 620px;
+}
+.tv-update::backdrop { background: rgba(0, 0, 0, .75); }
+.tv-update h2 { font-size: 28px; margin: 16px 0 8px; }
+.tv-update p { margin: 0 0 26px; font-size: 18px; }
+.tv-update-actions { display: flex; justify-content: center; }
+.tv-update-actions .btn { font-size: 20px; padding: 14px 30px; margin: 0 9px; }
+
+/* "Salvar login?" (auth.js) */
+.remember-card .auth-sub { margin-bottom: 24px; }
+.remember-actions { display: flex; justify-content: center; }
+.remember-actions .btn { flex: 1; justify-content: center; padding: 12px; font-size: 16px; margin: 0 6px; }

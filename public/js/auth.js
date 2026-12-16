@@ -7,7 +7,9 @@ import { lang } from './i18n.js';
 const KEY = {
     token: 'vplus.auth.token',
     device: 'vplus.auth.device',
-    checked: 'vplus.auth.checked' // última vez que o servidor confirmou a sessão
+    checked: 'vplus.auth.checked', // última vez que o servidor confirmou a sessão
+    remember: 'vplus.auth.remember', // '1' = "Salvar login" (entra direto); '0' = sai quando o app fechar
+    alive: 'vplus.auth.alive'        // sessionStorage: este app/aba já entrou (some quando o app fecha)
 };
 const REMOTE_API = 'https://vplus-sage.vercel.app'; // o app de Windows (localhost) fala com o site publicado
 const PING_MS = 60 * 1000;
@@ -15,6 +17,10 @@ const OFFLINE_GRACE_MS = 3 * 24 * 3600 * 1000; // sem internet, o app abre por a
 
 const TEXT = {
     'pt-BR': {
+        rememberTitle: 'Salvar login?',
+        rememberSub: 'Nas próximas vezes você entra direto, sem digitar o código.',
+        rememberYes: 'Sim, salvar',
+        rememberNo: 'Agora não',
         title: 'Entrar no V+',
         sub: 'Digite o código de acesso que você recebeu.',
         code: 'Código de acesso',
@@ -33,6 +39,10 @@ const TEXT = {
         ended: 'Sua sessão foi encerrada. Entre de novo.'
     },
     en: {
+        rememberTitle: 'Save login?',
+        rememberSub: 'Next time you go straight in, without typing the code.',
+        rememberYes: 'Yes, save',
+        rememberNo: 'Not now',
         title: 'Sign in to V+',
         sub: 'Enter the access code you were given.',
         code: 'Access code',
@@ -51,6 +61,10 @@ const TEXT = {
         ended: 'Your session ended. Sign in again.'
     },
     es: {
+        rememberTitle: '¿Guardar inicio de sesión?',
+        rememberSub: 'La próxima vez entras directo, sin escribir el código.',
+        rememberYes: 'Sí, guardar',
+        rememberNo: 'Ahora no',
         title: 'Entrar a V+',
         sub: 'Escribe el código de acceso que recibiste.',
         code: 'Código de acceso',
@@ -196,6 +210,31 @@ function formatCode(value) {
     return raw.slice(0, 16).match(/.{1,4}/g)?.join('-') || '';
 }
 
+// "Salvar login?" no meio da tela, logo depois do código certo (como Netflix, HBO…).
+function askRemember(overlay) {
+    return new Promise((resolve) => {
+        overlay.innerHTML = `
+            <div class="auth-card remember-card" role="dialog" aria-modal="true">
+                <div class="auth-brand">V<span>+</span></div>
+                <h1></h1>
+                <p class="muted auth-sub"></p>
+                <div class="remember-actions">
+                    <button class="btn ghost" type="button" data-r="no"></button>
+                    <button class="btn" type="button" data-r="yes"></button>
+                </div>
+            </div>`;
+        overlay.querySelector('h1').textContent = tr('rememberTitle');
+        overlay.querySelector('.auth-sub').textContent = tr('rememberSub');
+        const yes = overlay.querySelector('[data-r="yes"]');
+        const no = overlay.querySelector('[data-r="no"]');
+        yes.textContent = tr('rememberYes');
+        no.textContent = tr('rememberNo');
+        yes.addEventListener('click', () => resolve(true));
+        no.addEventListener('click', () => resolve(false));
+        yes.focus();
+    });
+}
+
 function showLogin() {
     return new Promise((resolve) => {
         const notice = sessionStorage.getItem('vplus.auth.notice');
@@ -241,6 +280,9 @@ function showLogin() {
                 if (status === 200 && data?.token) {
                     localStorage.setItem(KEY.token, data.token);
                     localStorage.setItem(KEY.checked, String(Date.now()));
+                    const remember = await askRemember(overlay);
+                    localStorage.setItem(KEY.remember, remember ? '1' : '0');
+                    sessionStorage.setItem(KEY.alive, '1');
                     overlay.remove();
                     return resolve();
                 }
@@ -263,6 +305,12 @@ function showLogin() {
 // ---------------------------------------------------------------------------
 export async function requireLogin() {
     await detectBase();
+    // Não salvou o login e o app foi fechado: sai da conta (libera a vaga do aparelho) e pede o código.
+    const saved = localStorage.getItem(KEY.token);
+    if (saved && localStorage.getItem(KEY.remember) === '0' && !sessionStorage.getItem(KEY.alive)) {
+        post('logout', {}, saved).catch(() => {});
+        localStorage.removeItem(KEY.token);
+    }
     const token = localStorage.getItem(KEY.token);
     let ok = false;
     if (token) {
@@ -276,6 +324,7 @@ export async function requireLogin() {
         }
     }
     if (!ok) await showLogin();
+    sessionStorage.setItem(KEY.alive, '1');
     wireLogout();
     startHeartbeat();
 }
