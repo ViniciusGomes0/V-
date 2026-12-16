@@ -304,7 +304,7 @@ const screens = {
                 if (last.meta !== d.meta || last.season !== d.season || last.videoId !== d.videoId || last.lib !== libItem) {
                     els.episodes.innerHTML = renderEpisodes(d, libItem);
                 }
-                if (last.streams !== d.streams || last.server !== state.server.status) {
+                if (last.streams !== d.streams || last.server !== state.server.status || (!d.videoId && last.meta !== d.meta)) {
                     els.streams.innerHTML = renderStreams(d, state);
                 }
                 Object.assign(last, { meta: d.meta, status: d.metaStatus, season: d.season, videoId: d.videoId, streams: d.streams, lib: libItem, server: state.server.status });

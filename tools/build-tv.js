@@ -2,6 +2,9 @@
 //
 // Uso: node tools/build-tv.js            (a partir da pasta prototipo/)
 //      node tools/build-tv.js 1.0.1      (nova versão: o número tem que subir a cada APK publicado)
+//      node tools/build-tv.js --url http://10.0.2.2:4181/ --out C:/caminho/teste.apk
+//                                        (APK de teste que abre outro endereço, ex.: o PC visto pelo emulador;
+//                                         não mexe no APK publicado nem na versão)
 //
 // Precisa: JDK 17+ e o Android SDK (platforms;android-35 e build-tools;35.0.0) em
 // %LOCALAPPDATA%\Android\Sdk ou em ANDROID_HOME. Não usa Gradle: chama aapt2, javac, d8,
@@ -26,8 +29,13 @@ const OUT = [path.join(ROOT, 'dist', 'VPlusTV.apk'), path.join(ROOT, 'public', '
 const VERSION_FILE = path.join(SRC, 'version.json');
 
 // ---------- versão ----------
+const args = process.argv.slice(2);
+const option = (name) => { const i = args.indexOf(name); return i >= 0 ? args.splice(i, 2)[1] : null; };
+const TEST_URL = option('--url');
+const TEST_OUT = option('--out');
+if (TEST_URL && !TEST_OUT) fail('Com --url, diga também onde salvar o APK de teste: --out caminho.apk');
 const saved = fs.existsSync(VERSION_FILE) ? JSON.parse(fs.readFileSync(VERSION_FILE, 'utf8')) : { name: '1.0.0', code: 1 };
-const asked = process.argv[2];
+const asked = args[0];
 if (asked && !/^\d+\.\d+\.\d+$/.test(asked)) fail(`Versão inválida: "${asked}". Use algo como 1.0.1.`);
 const version = asked && asked !== saved.name ? { name: asked, code: saved.code + 1 } : saved;
 
@@ -63,6 +71,10 @@ const w = (...p) => path.join(WORK, ...p);
 // ---------- recursos: cópia + ícones desenhados ----------
 fs.cpSync(path.join(SRC, 'res'), w('res'), { recursive: true });
 fs.copyFileSync(path.join(SRC, 'AndroidManifest.xml'), w('AndroidManifest.xml'));
+if (TEST_URL) {
+    const strings = w('res', 'values', 'strings.xml');
+    fs.writeFileSync(strings, fs.readFileSync(strings, 'utf8').replace(/(<string name="site_url"[^>]*>)[^<]*/, `$1${TEST_URL}`));
+}
 
 const ICON_SIZES = { mdpi: 48, hdpi: 72, xhdpi: 96, xxhdpi: 144, xxxhdpi: 192 };
 for (const [density, size] of Object.entries(ICON_SIZES)) {
@@ -148,6 +160,12 @@ run(jbin('java'), ['-jar', path.join(BT, 'lib', 'apksigner.jar'), 'sign', '--ks'
     '--ks-pass', `pass:${pass}`, '--key-pass', `pass:${pass}`, '--out', w('VPlusTV.apk'), w('aligned.apk')]);
 run(jbin('java'), ['-jar', path.join(BT, 'lib', 'apksigner.jar'), 'verify', w('VPlusTV.apk')]);
 
+if (TEST_OUT) {
+    fs.mkdirSync(path.dirname(path.resolve(TEST_OUT)), { recursive: true });
+    fs.copyFileSync(w('VPlusTV.apk'), TEST_OUT);
+    console.log(`✓ APK de teste (abre ${TEST_URL}): ${TEST_OUT}`);
+    process.exit(0);
+}
 for (const out of OUT) {
     fs.mkdirSync(path.dirname(out), { recursive: true });
     fs.copyFileSync(w('VPlusTV.apk'), out);

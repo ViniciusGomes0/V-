@@ -433,8 +433,12 @@ body { padding-bottom: env(safe-area-inset-bottom); }
 /* ---------- perfis ("Quem está assistindo?") ---------- */
 .avatar {
     display: inline-grid; place-items: center; flex: none; aspect-ratio: 1; border-radius: 8px;
-    background: linear-gradient(135deg, var(--av), color-mix(in srgb, var(--av) 55%, #000));
+    background: var(--av); /* TV box com navegador antigo (sem color-mix): cor lisa */
     color: #fff; font-weight: 800; line-height: 1; user-select: none;
+}
+/* Degradê só onde existe color-mix: com var() dentro, a linha não seria descartada e apagaria a cor. */
+@supports (background: color-mix(in srgb, red 50%, #000)) {
+    .avatar:not(.avatar-add) { background: linear-gradient(135deg, var(--av), color-mix(in srgb, var(--av) 55%, #000)); }
 }
 .avatar-sm { width: 30px; font-size: 15px; border-radius: 6px; }
 .avatar-lg { width: clamp(84px, 16vw, 128px); font-size: clamp(36px, 7vw, 56px); border-radius: 12px; }
@@ -540,3 +544,13 @@ html.is-tv::-webkit-scrollbar, .is-tv .row-scroll::-webkit-scrollbar { display: 
 }
 .is-tv .swatch input:focus + span { box-shadow: 0 0 0 3px #fff; }
 .is-tv .profile-tile:focus { outline-offset: 4px; border-radius: 14px; }
+.is-tv .profile-tile { transition: transform .15s; }
+.is-tv .profile-tile:focus { transform: scale(1.08); }
+/* Topo na TV: sem seletor de idioma (segue o idioma da TV) e itens numa linha só. */
+.is-tv .lang-picker { display: none; }
+.is-tv .topbar { gap: 20px; flex-wrap: nowrap; }
+.is-tv .topbar nav a { white-space: nowrap; }
+.is-tv .search input { width: 230px; }
+/* Título da capa sempre por cima da sombra da capa em destaque. */
+.is-tv .card-title, .is-tv .card-sub { position: relative; z-index: 1; }
+.is-tv .card .card-title { margin-top: 12px; }

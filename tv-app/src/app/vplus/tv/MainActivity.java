@@ -1,23 +1,25 @@
 package app.vplus.tv;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.SystemClock;
-import android.util.DisplayMetrics;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.JsResult;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
 import android.widget.Toast;
 
 /**
@@ -33,6 +35,8 @@ import android.widget.Toast;
  */
 public class MainActivity extends Activity {
     private static final String EXIT_HINT = "Aperte Voltar de novo para sair";
+    /** O site usa recursos do Chrome 89+ (2021). TV box com WebView mais velho mostra uma tela preta. */
+    private static final int MIN_CHROME = 89;
 
     private WebView web;
     private String home;
@@ -47,6 +51,8 @@ public class MainActivity extends Activity {
 
         home = getString(getResources().getIdentifier("site_url", "string", getPackageName()));
         homeHost = Uri.parse(home).getHost();
+        // APK de teste (abre um endereço http, ex.: o PC pelo emulador): deixa inspecionar o site pelo Chrome do PC.
+        if (home.startsWith("http://")) WebView.setWebContentsDebuggingEnabled(true);
 
         web = new WebView(this);
         web.setBackgroundColor(0xFF0E0C14);
@@ -63,12 +69,13 @@ public class MainActivity extends Activity {
         s.setSupportZoom(false);
         s.setBuiltInZoomControls(false);
         s.setDisplayZoomControls(false);
-        s.setUserAgentString(s.getUserAgentString() + " VPlusTV/" + versionName());
-
-        // TV com 1920 px "reais" (densidade 1): o site ficaria minúsculo. Amplia para ~1280 px de largura útil.
-        DisplayMetrics dm = getResources().getDisplayMetrics();
-        int widthPx = Math.max(dm.widthPixels, dm.heightPixels);
-        if (widthPx / dm.density > 1400) web.setInitialScale(Math.round(widthPx * 100f / 1280f));
+        // Mesmo tamanho em qualquer TV box: o site se desenha com 960 px de largura (js/tv.js)
+        // e o WebView amplia para ocupar a tela inteira, seja ela 720p, 1080p ou 4K.
+        s.setUseWideViewPort(true);
+        s.setLoadWithOverviewMode(true);
+        s.setTextZoom(100); // fonte grande nas configurações da TV não desmonta o layout
+        String ua = s.getUserAgentString();
+        s.setUserAgentString(ua + " VPlusTV/" + versionName());
 
         web.addJavascriptInterface(new Bridge(), "VPlusTV");
         web.setWebViewClient(new Client());
@@ -78,9 +85,38 @@ public class MainActivity extends Activity {
             public Bitmap getDefaultVideoPoster() {
                 return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
             }
+
+            // Perguntas do site (ex.: "Sair do V+ nesta TV?") num quadro do V+, com "Cancelar" já
+            // selecionado: apertar OK duas vezes sem querer não faz nada de irreversível.
+            @Override
+            public boolean onJsConfirm(WebView view, String url, String message, final JsResult result) {
+                AlertDialog d = new AlertDialog.Builder(MainActivity.this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                        .setTitle("V+")
+                        .setMessage(message)
+                        .setPositiveButton("Sim", (x, w) -> result.confirm())
+                        .setNegativeButton("Cancelar", (x, w) -> result.cancel())
+                        .setOnCancelListener((x) -> result.cancel())
+                        .create();
+                d.show();
+                Button no = d.getButton(AlertDialog.BUTTON_NEGATIVE);
+                if (no != null) no.requestFocus();
+                return true;
+            }
+
+            @Override
+            public boolean onJsAlert(WebView view, String url, String message, final JsResult result) {
+                new AlertDialog.Builder(MainActivity.this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                        .setTitle("V+")
+                        .setMessage(message)
+                        .setPositiveButton("OK", (x, w) -> result.confirm())
+                        .setOnCancelListener((x) -> result.cancel())
+                        .show();
+                return true;
+            }
         });
 
-        if (savedInstanceState == null || web.restoreState(savedInstanceState) == null) web.loadUrl(home);
+        if (chromeVersion(ua) < MIN_CHROME) showOldWebView(chromeVersion(ua));
+        else if (savedInstanceState == null || web.restoreState(savedInstanceState) == null) web.loadUrl(home);
         web.requestFocus();
         hideSystemBars();
     }
@@ -148,6 +184,30 @@ public class MainActivity extends Activity {
                 + "<b>V<span>+</span></b><p>Sem conexão com a internet.</p>"
                 + "<button id='r' autofocus onclick=\"location.href='" + home + "'\">Tentar de novo</button>"
                 + "</div><script>document.getElementById('r').focus()</script></body></html>";
+        web.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
+    }
+
+    private static int chromeVersion(String ua) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("Chrome/(\\d+)").matcher(ua == null ? "" : ua);
+        return m.find() ? Integer.parseInt(m.group(1)) : 0;
+    }
+
+    /** O navegador interno da TV é velho demais: explica como atualizar (em vez de uma tela preta). */
+    private void showOldWebView(int version) {
+        showingError = true;
+        String html = "<!DOCTYPE html><html><head><meta name='viewport' content='width=960'>"
+                + "<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0e0c14;color:#ece9f3;"
+                + "font:22px system-ui,sans-serif;text-align:center}div{max-width:760px;padding:30px}b{font-size:52px}b span{color:#7c5cff}"
+                + "p{line-height:1.5}.m{color:#9a93ab;font-size:18px}a{display:inline-block;margin:14px 8px 0;font:inherit;padding:14px 30px;"
+                + "border-radius:10px;background:#7c5cff;color:#fff;text-decoration:none}a.g{background:#221e2d}"
+                + "a:focus{outline:4px solid #fff;outline-offset:3px}</style></head><body><div>"
+                + "<b>V<span>+</span></b>"
+                + "<p>Esta TV precisa atualizar o <strong>Android System WebView</strong> para o V+ funcionar.</p>"
+                + "<p class='m'>Abra a Play Store, procure por <strong>Android System WebView</strong> (ou <strong>Google Chrome</strong>) e toque em Atualizar."
+                + " Depois abra o V+ de novo. (Versão atual: " + version + "; precisa da " + MIN_CHROME + " ou mais nova.)</p>"
+                + "<a id='u' href='market://details?id=com.google.android.webview'>Abrir na Play Store</a>"
+                + "<a class='g' href='" + home + "'>Tentar mesmo assim</a>"
+                + "</div><script>document.getElementById('u').focus()</script></body></html>";
         web.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
     }
 

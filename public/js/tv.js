@@ -28,6 +28,9 @@ export function keepAwake(on) {
 if (isTv) setup();
 
 function setup() {
+    // No app de TV o site é desenhado sempre com 960 px de largura e o app amplia para a tela toda:
+    // fica do mesmo tamanho (grande, legível do sofá) em qualquer TV box, 720p, 1080p ou 4K.
+    if (isTvApp) document.querySelector('meta[name="viewport"]')?.setAttribute('content', 'width=960, user-scalable=no');
     document.documentElement.classList.add('is-tv');
     document.body.classList.add('is-tv');
 
@@ -83,6 +86,7 @@ function setup() {
         }
         el.focus({ preventScroll: true });
         if (el.closest('.topbar')) window.scrollTo({ top: 0, behavior: 'smooth' });
+        else if (el.closest('.streams')) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); // coluna fixa: não rola a página
         else if (!el.closest('.player')) el.scrollIntoView({ block: center ? 'center' : 'nearest', inline: 'nearest', behavior: 'smooth' });
         remember(el);
     }
@@ -204,6 +208,14 @@ function setup() {
     };
 
     // ---------- teclas ----------
+    let editOnRelease = null;
+    window.addEventListener('keyup', (e) => {
+        if ((e.key === 'Enter' || e.key === 'Select') && editOnRelease) {
+            const el = editOnRelease;
+            editOnRelease = null;
+            if (document.activeElement === el) { e.preventDefault(); startEditing(el); }
+        }
+    });
     // Fica na window (fase de bolha): o player recebe as teclas antes e marca as que já tratou.
     window.addEventListener('keydown', (e) => {
         if (e.defaultPrevented || inBack) return;
@@ -215,7 +227,8 @@ function setup() {
             return;
         }
         if (e.key === 'Enter' || e.key === 'Select') {
-            if (isTextField(act) && act !== editing) { e.preventDefault(); startEditing(act); return; }
+            // O teclado abre só quando o OK é solto: senão o "soltar" cai no teclado e digita uma letra.
+            if (isTextField(act) && act !== editing) { e.preventDefault(); editOnRelease = act; return; }
             if (act?.tagName === 'SELECT' && typeof act.showPicker === 'function') {
                 e.preventDefault();
                 try { act.showPicker(); } catch { /* versão antiga: o próprio OK abre a lista */ }
@@ -252,10 +265,29 @@ function setup() {
     // Título + episódio: trocar de episódio não é trocar de tela (o foco fica onde está).
     const screenOf = (hash) => (routeName(hash) === 'detail' ? hash.split('/').slice(0, 4).join('/') : hash);
 
+    // Onde o foco começa em cada tela (como na Netflix: direto no que se quer apertar).
+    //  - filme ou episódio escolhido: a primeira fonte para assistir (assim que carregar);
+    //  - série: o episódio atual (ou o primeiro);
+    //  - listas: o primeiro item.
+    function wantFor(hash, saved) {
+        const parts = hash.replace(/^#\/?/, '').split(/[/?]/);
+        let keys = [];
+        if (parts[0] === 'detail') keys = parts[1] === 'movie' || parts[3] ? ['#streams a.stream'] : ['a.ep.active', 'a.ep'];
+        if (saved?.key) keys.unshift(saved.key);
+        return { keys, y: saved?.y || 0, until: Date.now() + 8000 };
+    }
+
     window.addEventListener('hashchange', () => {
         const prevHash = currentHash;
         currentHash = location.hash || '#/';
-        if (screenOf(prevHash) === screenOf(currentHash)) return;
+        if (screenOf(prevHash) === screenOf(currentHash)) {
+            // Escolheu um episódio: o foco vai para as fontes dele quando chegarem.
+            if (routeName(currentHash) === 'detail' && currentHash.split('/')[4]) {
+                autoFocused = document.activeElement;
+                wanted = { keys: ['#streams a.stream'], y: 0, only: true, back: keyOf(autoFocused), until: Date.now() + 10000 };
+            }
+            return;
+        }
         if (lastFocused?.isConnected && view.contains(lastFocused)) memory.set(prevHash, { key: keyOf(lastFocused), y: docY(lastFocused) });
         const name = routeName(currentHash);
         if (['board', 'search', 'library', 'addons'].includes(name)) listHash = currentHash;
@@ -263,21 +295,31 @@ function setup() {
         lastRect = null;
         // Este listener roda antes de a tela nova ser desenhada: o foco ainda está na tela antiga.
         autoFocused = document.activeElement;
-        const saved = memory.get(currentHash);
-        wanted = name === 'player' ? null : { key: saved?.key || null, y: saved?.y || 0, until: Date.now() + 5000 };
+        wanted = name === 'player' ? null : wantFor(currentHash, memory.get(currentHash));
         if (wanted) setTimeout(placeFocus, 0); // depois de o app desenhar a tela nova
     });
 
-    // Coloca o foco na tela nova; se o item lembrado ainda não carregou, tenta de novo a cada mudança.
+    // Coloca o foco na tela nova; se o item desejado ainda não carregou, tenta de novo a cada mudança.
     function placeFocus() {
         if (!wanted || scope() !== document.body) return;
         const act = document.activeElement;
-        const userMoved = act && act !== document.body && act !== autoFocused && view.contains(act);
-        if (userMoved || Date.now() > wanted.until) { wanted = null; return; }
-        const remembered = wanted.key && findSame(wanted.key, wanted.y, view);
-        if (remembered) {
-            focusEl(remembered);
-            wanted = null;
+        const lost = !act || act === document.body || !act.isConnected;
+        const userMoved = !lost && act !== autoFocused && view.contains(act);
+        if (userMoved || Date.now() > wanted.until) { wanted = null; if (lost) recoverFocus(); return; }
+        for (const key of wanted.keys) {
+            const el = findSame(key, wanted.y, view);
+            if (el) {
+                focusEl(el);
+                wanted = null;
+                return;
+            }
+        }
+        if (wanted.only) {
+            // Esperando as fontes: se a lista de episódios foi redesenhada, o foco fica no mesmo episódio.
+            if (lost && wanted.back) {
+                const same = findSame(wanted.back, lastRect ? lastRect.top + window.scrollY : 0, view);
+                if (same) { same.focus({ preventScroll: true }); autoFocused = same; }
+            }
             return;
         }
         // Fileiras carregam fora de ordem: enquanto a pessoa não mexer, o foco fica no primeiro item da tela.
@@ -310,16 +352,24 @@ function setup() {
     }
 
     let scheduled = false;
+    let hadOverlay = false;
     new MutationObserver(() => {
         if (scheduled) return;
         scheduled = true;
         requestAnimationFrame(() => {
             scheduled = false;
+            // Fechou a tela de código/perfis: o foco começa de novo na tela que está por baixo.
+            const overlay = scope() !== document.body;
+            if (hadOverlay && !overlay && routeName(currentHash) !== 'player') {
+                autoFocused = document.activeElement;
+                wanted = wantFor(currentHash, null);
+            }
+            hadOverlay = overlay;
             if (wanted) placeFocus(); // tela nova ainda montando
             else recoverFocus();
         });
     }).observe(document.body, { childList: true, subtree: true });
 
     // Primeira tela.
-    wanted = routeName(currentHash) === 'player' ? null : { key: null, until: Date.now() + 8000 };
+    wanted = routeName(currentHash) === 'player' ? null : wantFor(currentHash, null);
 }

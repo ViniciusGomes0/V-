@@ -22,6 +22,7 @@ const TEXT = {
         entering: 'Entrando…',
         noCode: 'Ainda não tem um código? Peça a quem te enviou o V+.',
         logout: 'Sair',
+        logoutConfirm: 'Sair do V+ nesta TV? Para entrar de novo vai precisar do código de acesso.',
         invalid_code: 'Código inválido. Confira e tente de novo.',
         blocked: 'Este acesso está bloqueado. Fale com quem te enviou o V+.',
         expired: 'Este acesso expirou. Peça a renovação.',
@@ -39,6 +40,7 @@ const TEXT = {
         entering: 'Signing in…',
         noCode: "Don't have a code yet? Ask whoever sent you V+.",
         logout: 'Sign out',
+        logoutConfirm: 'Sign out of V+ on this TV? You will need the access code to sign in again.',
         invalid_code: 'Invalid code. Check it and try again.',
         blocked: 'This access is blocked. Contact whoever sent you V+.',
         expired: 'This access has expired. Ask for a renewal.',
@@ -56,6 +58,7 @@ const TEXT = {
         entering: 'Entrando…',
         noCode: '¿Aún no tienes un código? Pídelo a quien te envió V+.',
         logout: 'Salir',
+        logoutConfirm: '¿Salir de V+ en esta TV? Para entrar de nuevo necesitarás el código de acceso.',
         invalid_code: 'Código inválido. Revísalo e inténtalo de nuevo.',
         blocked: 'Este acceso está bloqueado. Habla con quien te envió V+.',
         expired: 'Este acceso venció. Pide la renovación.',
@@ -175,6 +178,8 @@ function wireLogout() {
     btn.textContent = tr('logout');
     btn.hidden = false;
     btn.addEventListener('click', async () => {
+        // Na TV é fácil apertar OK sem querer: confirma antes de sair.
+        if (document.body.classList.contains('is-tv') && !confirm(tr('logoutConfirm'))) return;
         btn.disabled = true;
         const token = localStorage.getItem(KEY.token);
         try { if (token) await post('logout', {}, token); } catch { /* sem internet: sai só neste aparelho */ }

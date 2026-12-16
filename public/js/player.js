@@ -140,6 +140,8 @@ export function mountPlayer(root, payload, store) {
     const showMessage = (html) => {
         playerEl.classList.add('no-video'); // esconde a barra de controles enquanto não há vídeo
         stage.innerHTML = `<div class="player-msg">${html}</div>`;
+        // TV: o botão da mensagem ("Escolher outra fonte") já fica selecionado para o OK do controle.
+        if (document.body.classList.contains('is-tv')) stage.querySelector('.player-msg .btn')?.focus({ preventScroll: true });
     };
 
     // ---------- iframes / externos ----------
@@ -437,6 +439,9 @@ export function mountPlayer(root, payload, store) {
     }
 
     video.addEventListener('error', () => {
+        // Alguns WebViews de TV box disparam "error" sem erro nenhum (video.error vazio) e o vídeo
+        // continua tocando normalmente. Só um erro de verdade derruba o player.
+        if (!video.error) return;
         // Erro de rede no meio do vídeo: reconecta antes de desistir.
         if (video.error?.code === 2 && video.currentTime > 0 && recoveries < MAX_RECOVERIES && !hls) {
             recoveries++;
