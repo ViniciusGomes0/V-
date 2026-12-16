@@ -6,7 +6,9 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.WindowManager;
@@ -21,6 +23,13 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.Toast;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 
 /**
  * V+ TV: o site do V+ em tela cheia, feito para o controle remoto da TV box.
@@ -43,6 +52,12 @@ public class MainActivity extends Activity {
     private String homeHost;
     private long lastBackAt;
     private boolean showingError;
+    // Ficou esperando a permissão de instalar apps. Guardado em disco: ao ligar essa permissão o
+    // Android fecha o app, e a instalação tem que continuar quando ele for aberto de novo.
+    private static final String PREFS = "vplus";
+    private static final String PENDING_INSTALL = "pendingInstall";
+    private volatile boolean downloading;
+    private boolean installerOpen; // instalador do Android na frente; se voltar para cá, foi cancelado
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -263,9 +278,91 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> finishAndRemoveTask());
         }
 
+        /**
+         * Atualiza o próprio app, sem Downloader: baixa o APK novo do site (sempre do mesmo
+         * endereço do V+, nunca de outro lugar) e abre o instalador do Android, onde a pessoa
+         * só confirma "Instalar". Andamento vai para window.vplusUpdateStatus(estado, %).
+         */
+        @JavascriptInterface
+        public void installUpdate() {
+            if (downloading) return;
+            downloading = true;
+            new Thread(() -> {
+                try {
+                    File out = ApkProvider.file(MainActivity.this);
+                    HttpURLConnection c = (HttpURLConnection) new URL(home + "app/VPlusTV.apk").openConnection();
+                    c.setConnectTimeout(15000);
+                    c.setReadTimeout(30000);
+                    c.setUseCaches(false);
+                    int total = c.getContentLength();
+                    try (InputStream in = c.getInputStream(); OutputStream os = new FileOutputStream(out)) {
+                        byte[] buf = new byte[16 * 1024];
+                        int n, got = 0, lastPct = -1;
+                        while ((n = in.read(buf)) > 0) {
+                            os.write(buf, 0, n);
+                            got += n;
+                            int pct = total > 0 ? got * 100 / total : 0;
+                            if (pct != lastPct) { lastPct = pct; status("downloading", pct); }
+                        }
+                    }
+                    if (c.getResponseCode() != 200 || out.length() < 1024) throw new Exception("download");
+                    runOnUiThread(MainActivity.this::openInstaller);
+                } catch (Exception e) {
+                    status("error", 0);
+                } finally {
+                    downloading = false;
+                }
+            }).start();
+        }
+
         @JavascriptInterface
         public String version() {
             return versionName();
+        }
+    }
+
+    private void setPendingInstall(boolean on) {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(PENDING_INSTALL, on).apply();
+    }
+
+    private void status(String state, int pct) {
+        runOnUiThread(() -> web.evaluateJavascript(
+                "window.vplusUpdateStatus && window.vplusUpdateStatus('" + state + "'," + pct + ")", null));
+    }
+
+    /** Abre o instalador do Android com o APK baixado. Sem permissão ainda: leva às configurações (só na 1ª vez). */
+    @SuppressWarnings("deprecation")
+    private void openInstaller() {
+        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+            setPendingInstall(true);
+            status("permission", 0);
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
+            } catch (ActivityNotFoundException e) {
+                startActivity(new Intent(Settings.ACTION_SECURITY_SETTINGS));
+            }
+            return;
+        }
+        Uri uri;
+        if (Build.VERSION.SDK_INT >= 24) {
+            uri = ApkProvider.uri();
+        } else {
+            // Android 5/6: o instalador lê arquivo direto (precisa estar legível por ele).
+            File f = ApkProvider.file(this);
+            f.setReadable(true, false);
+            f.getParentFile().setExecutable(true, false);
+            getCacheDir().setExecutable(true, false);
+            uri = Uri.fromFile(f);
+        }
+        setPendingInstall(false);
+        Intent i = new Intent(Intent.ACTION_INSTALL_PACKAGE, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(i);
+            installerOpen = true;
+            status("installing", 100);
+        } catch (ActivityNotFoundException e) {
+            status("error", 0);
         }
     }
 
@@ -283,6 +380,18 @@ public class MainActivity extends Activity {
         super.onResume();
         web.onResume();
         hideSystemBars();
+        // Instalou: o Android fecha este app, então não chega aqui. Chegou: a pessoa cancelou.
+        if (installerOpen) {
+            installerOpen = false;
+            status("cancelled", 0);
+        }
+        // Voltou das configurações (ou abriu o app de novo, porque o Android o fecha ao dar a
+        // permissão): se já pode instalar e o APK baixado está aqui, segue direto para o instalador.
+        if (getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(PENDING_INSTALL, false)
+                && (Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls())) {
+            if (ApkProvider.file(this).length() > 1024) openInstaller();
+            else setPendingInstall(false);
+        }
     }
 
     @Override

@@ -114,47 +114,87 @@ function watchUpdates() {
         show();
     }
 
-    // TV (controle remoto): no meio da tela, "Clique em Reiniciar para atualizar", com
-    // "Sair do app" e "Reiniciar" (roxo, já selecionado).
-    function siteModal() {
-        if (document.querySelector('.tv-update')) return;
+    // TV (controle remoto): aviso no meio da tela, com dois botões (o roxo já selecionado).
+    function centerModal({ title, sub, leftLabel, rightLabel, onLeft, onRight, key }) {
+        if (document.querySelector('.tv-update')) return null;
         const d = document.createElement('dialog');
         d.className = 'tv-update';
         d.innerHTML = '<div class="auth-brand">V<span>+</span></div><h2></h2><p class="muted"></p>'
-            + '<div class="tv-update-actions"><button class="btn ghost" type="button" data-u="exit"></button>'
-            + '<button class="btn" type="button" data-u="restart"></button></div>';
-        d.querySelector('h2').textContent = t('update.tvModal');
-        d.querySelector('p').textContent = t('update.tvModalSub');
-        const exit = d.querySelector('[data-u="exit"]');
-        const restart = d.querySelector('[data-u="restart"]');
-        exit.textContent = t('update.exitApp');
-        restart.textContent = t('update.restartShort');
-        restart.addEventListener('click', () => {
-            restart.disabled = true;
-            restart.textContent = t('update.restarting');
-            location.reload();
-        });
-        exit.addEventListener('click', () => {
-            if (bridge?.exit) bridge.exit(); // app 1.0.3+: fecha o app; ao abrir de novo já vem atualizado
-            else d.close();                  // app mais antigo: só fecha o aviso
-        });
-        // Fechou sem reiniciar (Voltar ou app antigo): não insiste até a próxima atualização.
+            + '<div class="tv-update-bar" hidden><i></i></div>'
+            + '<div class="tv-update-actions"><button class="btn ghost" type="button" data-u="left"></button>'
+            + '<button class="btn" type="button" data-u="right"></button></div>';
+        d.querySelector('h2').textContent = title;
+        d.querySelector('p').textContent = sub;
+        const left = d.querySelector('[data-u="left"]');
+        const right = d.querySelector('[data-u="right"]');
+        left.textContent = leftLabel;
+        right.textContent = rightLabel;
+        left.addEventListener('click', () => onLeft(d));
+        right.addEventListener('click', () => onRight(d, right));
+        // Fechou sem seguir (Voltar, "Agora não"): não insiste até a próxima versão.
         d.addEventListener('close', () => {
-            dismissed = 'site';
+            dismissed = key;
             d.remove();
             if (before?.isConnected) before.focus({ preventScroll: true });
         });
         before = document.activeElement !== document.body ? document.activeElement : null;
         document.body.append(d);
         d.showModal();
-        restart.focus({ preventScroll: true });
+        right.focus({ preventScroll: true });
+        return d;
+    }
+
+    // Site novo: "Clique em Reiniciar para atualizar" · Sair do app | Reiniciar
+    function siteModal() {
+        centerModal({
+            key: 'site',
+            title: t('update.tvModal'),
+            sub: t('update.tvModalSub'),
+            leftLabel: t('update.exitApp'),
+            rightLabel: t('update.restartShort'),
+            onLeft: (d) => { if (bridge?.exit) bridge.exit(); else d.close(); },
+            onRight: (d, btn) => { btn.disabled = true; btn.textContent = t('update.restarting'); location.reload(); }
+        });
+    }
+
+    // App novo (APK): o próprio app baixa e abre o instalador; a pessoa só confirma "Instalar".
+    function apkModal(version) {
+        const d = centerModal({
+            key: `apk:${version}`,
+            title: t('update.apkTitle'),
+            sub: t('update.apkSub', { v: version }),
+            leftLabel: t('update.later'),
+            rightLabel: t('update.apkGo'),
+            onLeft: (dlg) => dlg.close(),
+            onRight: (dlg, btn) => {
+                btn.disabled = true;
+                btn.textContent = t('update.apkDownloading', { p: 0 });
+                dlg.querySelector('.tv-update-bar').hidden = false;
+                bridge.installUpdate();
+            }
+        });
+        if (!d) return;
+        const sub = d.querySelector('p');
+        const btn = d.querySelector('[data-u="right"]');
+        const bar = d.querySelector('.tv-update-bar i');
+        // Chamado pelo app (MainActivity.status) com o andamento.
+        window.vplusUpdateStatus = (state, pct) => {
+            if (state === 'downloading') { btn.textContent = t('update.apkDownloading', { p: pct }); bar.style.width = `${pct}%`; }
+            if (state === 'permission') { sub.textContent = t('update.apkPermission'); btn.textContent = t('update.apkWaiting'); }
+            if (state === 'installing') { sub.textContent = t('update.apkInstalling'); btn.textContent = t('update.apkWaiting'); bar.style.width = '100%'; }
+            if (state === 'cancelled') { sub.textContent = t('update.apkSub', { v: version }); btn.disabled = false; btn.textContent = t('update.apkGo'); bar.style.width = '0%'; btn.focus(); }
+            if (state === 'error') { sub.textContent = t('update.apkError'); btn.disabled = false; btn.textContent = t('update.apkGo'); btn.focus(); }
+        };
     }
 
     function show() {
         if (!pending || document.body.classList.contains('is-player')) return;
+        // Tela de código/perfil aberta: espera a pessoa entrar (o aviso não pode cobrir o login).
+        if (document.querySelector('.auth-overlay')) { clearTimeout(show.retry); show.retry = setTimeout(show, 2000); return; }
         const key = pending === 'site' ? 'site' : `apk:${pending.apk}`;
         if (key === dismissed || !banner.hidden) return;
         if (pending === 'site') return siteModal();
+        if (bridge?.installUpdate) return apkModal(pending.apk); // app 1.0.4+: atualiza sozinho
         if (pending === 'site') {
             text.textContent = t('update.ready');
             go.textContent = t('update.restart');

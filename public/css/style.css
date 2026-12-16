@@ -612,3 +612,6 @@ html.is-tv, .is-tv * { scroll-behavior: auto !important; }
 .remember-card .auth-sub { margin-bottom: 24px; }
 .remember-actions { display: flex; justify-content: center; }
 .remember-actions .btn { flex: 1; justify-content: center; padding: 12px; font-size: 16px; margin: 0 6px; }
+.tv-update-bar { height: 6px; border-radius: 3px; background: var(--bg-3); overflow: hidden; margin: -10px 0 22px; }
+.tv-update-bar[hidden] { display: none; }
+.tv-update-bar i { display: block; height: 100%; width: 0; background: var(--accent); }
