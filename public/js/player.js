@@ -328,6 +328,45 @@ export function mountPlayer(root, payload, store) {
         if (stalls.length >= 3 || total >= 15000) switchSource('slow');
     });
 
+    // ---------- só som, tela preta ----------
+    // A TV box toca o áudio mas não decodifica a imagem (HEVC/x265, 10 bits, 4K…): o tempo
+    // anda e a largura do vídeo fica 0 (ou nenhum quadro é decodificado). Avisa e oferece
+    // o player da própria TV (decodificador de hardware) ou outra fonte.
+    let picChecked = false;
+    const picCheck = setInterval(() => {
+        if (destroyed || picChecked || switching || !mediaUrl || video.paused || video.currentTime < 4) return;
+        picChecked = true;
+        clearInterval(picCheck);
+        const frames = video.webkitDecodedFrameCount;
+        if (video.videoWidth > 0 && !(typeof frames === 'number' && frames === 0)) return;
+        noPicture();
+    }, 1000);
+    cleanups.push(() => clearInterval(picCheck));
+
+    function noPicture() {
+        const s = store.getState();
+        // App do Windows/servidor ligado: converte o vídeo para um formato que aparece.
+        if (!triedTranscode && s.server.status === 'online' && !isHlsUrl(mediaUrl)) {
+            triedTranscode = true;
+            const at = video.currentTime;
+            attach(hlsTranscodeUrl(serverUrl, mediaUrl)).then(() => { if (at > 0) video.currentTime = at; }).catch(onFatal);
+            return;
+        }
+        const tv = window.VPlusTV;
+        const canExternal = !!(tv && typeof tv.openVideo === 'function' && /^https?:/.test(mediaUrl));
+        video.pause();
+        saveProgress(true);
+        showMessage(`<p>${esc(t('player.noPicture'))}</p><p class="muted small">${esc(t('player.noPictureSub'))}</p>
+            <div class="player-msg-actions">
+                ${canExternal ? `<button class="btn" type="button" data-pm="external">${esc(t('player.openTvPlayer'))}</button>` : ''}
+                <a class="btn ${canExternal ? 'ghost' : ''}" href="${esc(backHref)}">${esc(t('player.otherStream'))}</a>
+            </div>`);
+        stage.querySelector('[data-pm="external"]')?.addEventListener('click', () => {
+            const ok = tv.openVideo(mediaUrl, displayName(preview.id, preview.name));
+            if (!ok) flash(t('player.noTvPlayer'));
+        });
+    }
+
     /** Ponto onde o vídeo deve continuar (posição atual, ou onde parou da última vez). */
     const targetTime = () => {
         if (everPlayed || video.currentTime > 1) return video.currentTime;

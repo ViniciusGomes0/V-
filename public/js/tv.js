@@ -381,9 +381,12 @@ function setup() {
     function startEditing(el) {
         editing = el;
         if (el.dataset.tvLock) { el.readOnly = false; delete el.dataset.tvLock; }
-        el.blur();
-        el.focus({ preventScroll: true });
-        try { bridge?.showKeyboard?.(); } catch { /* app antigo */ }
+        // Sem blur/focus: o blur manda o Android esconder o teclado logo depois de abrir
+        // (era o "aparece e some"). O campo já tem o foco; só pede o teclado, com folga.
+        if (document.activeElement !== el) el.focus({ preventScroll: true });
+        const ask = () => { if (editing === el && document.activeElement === el) { try { bridge?.showKeyboard?.(); } catch { /* app antigo */ } } };
+        setTimeout(ask, 120);
+        setTimeout(ask, 600); // TV box lenta: se a primeira chamada se perdeu
     }
 
     document.addEventListener('focusin', (e) => {

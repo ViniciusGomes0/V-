@@ -268,8 +268,34 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 web.requestFocus();
                 InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-                if (imm != null) imm.showSoftInput(web, InputMethodManager.SHOW_IMPLICIT);
+                // 0 (pedido explícito) em vez de SHOW_IMPLICIT: alguns teclados de TV box
+                // ignoram o pedido "implícito" ou o fecham logo em seguida.
+                if (imm != null && !imm.showSoftInput(web, 0)) {
+                    web.postDelayed(() -> imm.showSoftInput(web, 0), 250);
+                }
             });
+        }
+
+        /**
+         * Vídeo que a WebView não mostra (só som, tela preta: HEVC/x265, 10 bits, 4K…):
+         * abre no player da própria TV box, que usa o decodificador de hardware.
+         */
+        @JavascriptInterface
+        public boolean openVideo(final String url, final String title) {
+            if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) return false;
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(Uri.parse(url), "video/*");
+            if (title != null) {
+                i.putExtra("title", title);
+                i.putExtra(Intent.EXTRA_TITLE, title);
+            }
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                startActivity(i);
+                return true;
+            } catch (ActivityNotFoundException e) {
+                return false;
+            }
         }
 
         /** "Sair do app" (aviso de atualização): fecha o app; ao abrir de novo, já carrega a versão nova. */

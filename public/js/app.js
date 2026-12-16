@@ -467,7 +467,20 @@ function renderStreams(d, state) {
     const nv = video && nextVideo(meta.videos, video);
     const next = nv ? { videoId: nv.id, season: nv.season, episode: nv.episode, title: nv.name || nv.title } : undefined;
     // Addon usado da última vez neste título vem primeiro.
-    const lastUrl = state.ctx.library[preview.id]?.lastSource?.transportUrl;
+    const lastSrc = state.ctx.library[preview.id]?.lastSource;
+    const lastUrl = lastSrc?.transportUrl;
+    // Fonte escolhida da última vez neste filme/episódio: aparece no topo, já selecionada (OK = toca nela).
+    let saved = '';
+    if (lastSrc?.stream && (d.type === 'movie' || lastSrc.videoId === d.videoId) && playable(streamKind(lastSrc.stream), serverOnline)) {
+        const s = lastSrc.stream;
+        const payload = { stream: s, preview, videoId: d.videoId, season: video?.season, episode: video?.episode, addonName: lastSrc.addonName, transportUrl: lastUrl, videoTitle: video?.name || video?.title, next };
+        saved = `<div class="stream-group saved-source"><h3>${esc(t('streams.savedTitle'))}</h3>
+            <a class="stream stream-saved" href="${href.player(payload)}">
+                <span class="stream-name">▶ ${esc(s.name || lastSrc.addonName || '')}</span>
+                <span class="stream-desc">${esc(s.title || s.description || '').replace(/\n/g, '<br>')}</span>
+                <span class="kind">${esc(lastSrc.addonName || '')}</span>
+            </a></div>`;
+    }
     const ordered = lastUrl ? [...d.streams].sort((a, b) => (b.transportUrl === lastUrl) - (a.transportUrl === lastUrl)) : d.streams;
     const groups = ordered.map((g) => {
         let body;
@@ -491,7 +504,7 @@ function renderStreams(d, state) {
         const last = g.transportUrl === lastUrl ? ` <span class="last-used">${esc(t('streams.lastUsed'))}</span>` : '';
         return `<div class="stream-group"><h3>${esc(g.addonName)}${last}</h3>${body}</div>`;
     }).join('');
-    return `<h2>${esc(t('streams.title'))}${video ? ` <span class="muted">· ${esc(t('ep.tiny', { s: video.season, e: video.episode }))}</span>` : ''}</h2>${groups}`;
+    return `<h2>${esc(t('streams.title'))}${video ? ` <span class="muted">· ${esc(t('ep.tiny', { s: video.season, e: video.episode }))}</span>` : ''}</h2>${saved}${groups}`;
 }
 
 function renderAddon(addon) {

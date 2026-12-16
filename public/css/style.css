@@ -220,6 +220,8 @@ body.is-player .topbar { display: none; }
 .player-stage video, .player-frame { width: 100%; height: 100%; border: 0; background: #000; }
 .player-msg { text-align: center; color: var(--muted); max-width: 520px; padding: 20px; }
 .player-msg .btn { margin-top: 10px; }
+.player-msg-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+.no-flex-gap .player-msg-actions .btn { margin: 10px 5px 0; }
 .player-flash { position: absolute; left: 50%; bottom: 110px; transform: translateX(-50%); background: #000c; padding: 8px 16px; border-radius: 8px; z-index: 3; }
 
 .update-banner {
@@ -615,3 +617,6 @@ html.is-tv, .is-tv * { scroll-behavior: auto !important; }
 .tv-update-bar { height: 6px; border-radius: 3px; background: var(--bg-3); overflow: hidden; margin: -10px 0 22px; }
 .tv-update-bar[hidden] { display: none; }
 .tv-update-bar i { display: block; height: 100%; width: 0; background: var(--accent); }
+
+/* Fonte usada da última vez (topo da lista de fontes) */
+.saved-source .stream-saved { border: 1px solid var(--accent, #8b5cf6); }
