@@ -453,6 +453,16 @@ function renderEpisodes(d, libItem) {
         </section>`;
 }
 
+// TV box: o navegador dela não mostra HEVC/x265, 10 bits, HDR/Dolby Vision nem 4K (só sai o som).
+const TV_HEAVY = /hevc|x\.?265|h\.?265|10.?bit|\bhdr|dolby.?vision|\bdv\b|2160p|\b4k\b|\buhd\b|remux|\bav1\b/i;
+const tvHeavy = (s) => TV_HEAVY.test(`${s.name || ''} ${s.title || ''} ${s.description || ''} ${s.behaviorHints?.filename || ''}`);
+/** Na TV: some com o que não toca e põe por último o que provavelmente fica só no som. */
+function tvOrder(list, serverOnline) {
+    if (!isTv) return list;
+    const ok = list.filter((s) => playable(streamKind(s), serverOnline));
+    return [...ok.filter((s) => !tvHeavy(s)), ...ok.filter(tvHeavy)];
+}
+
 const KIND_LABEL = { url: 'HTTP', youtube: 'YouTube', torrent: 'Torrent', magnet: 'Magnet', frame: 'Embed', external: t('kind.external'), archive: t('kind.archive'), nzb: 'Usenet', unknown: '?' };
 
 function renderStreams(d, state) {
@@ -486,8 +496,8 @@ function renderStreams(d, state) {
         let body;
         if (g.status === 'loading') body = '<div class="sk-line w80"></div><div class="sk-line w60"></div>';
         else if (g.status === 'error') body = `<p class="muted small">${esc(t('streams.error', { e: g.error }))}</p>`;
-        else if (!g.streams.length) body = `<p class="muted small">${esc(t('streams.empty'))}</p>`;
-        else body = g.streams.map((s) => {
+        else if (!tvOrder(g.streams, serverOnline).length) body = `<p class="muted small">${esc(t('streams.empty'))}</p>`;
+        else body = tvOrder(g.streams, serverOnline).map((s) => {
             const kind = streamKind(s);
             const ok = playable(kind, serverOnline);
             const title = s.title || s.description || '';
@@ -498,7 +508,7 @@ function renderStreams(d, state) {
                 <${tag} class="stream ${ok ? '' : 'disabled'}" ${attrs}>
                     <span class="stream-name">${esc(s.name || g.addonName)}</span>
                     <span class="stream-desc">${esc(title).replace(/\n/g, '<br>')}</span>
-                    <span class="kind kind-${kind}">${KIND_LABEL[kind]}</span>
+                    <span class="kind kind-${kind}">${KIND_LABEL[kind]}</span>${isTv && tvHeavy(s) ? `<span class="tv-heavy">${esc(t('streams.tvHeavy'))}</span>` : ''}
                 </${tag}>`;
         }).join('');
         const last = g.transportUrl === lastUrl ? ` <span class="last-used">${esc(t('streams.lastUsed'))}</span>` : '';

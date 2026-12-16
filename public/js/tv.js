@@ -379,15 +379,62 @@ function setup() {
 
     // ---------- teclado na tela ----------
     function startEditing(el) {
-        editing = el;
         if (el.dataset.tvLock) { el.readOnly = false; delete el.dataset.tvLock; }
-        // Sem blur/focus: o blur manda o Android esconder o teclado logo depois de abrir
-        // (era o "aparece e some"). O campo já tem o foco; só pede o teclado, com folga.
-        if (document.activeElement !== el) el.focus({ preventScroll: true });
-        const ask = () => { if (editing === el && document.activeElement === el) { try { bridge?.showKeyboard?.(); } catch { /* app antigo */ } } };
-        setTimeout(ask, 120);
-        setTimeout(ask, 600); // TV box lenta: se a primeira chamada se perdeu
+        openKeyboard(el);
     }
+
+    // Teclado do próprio V+ (igual Netflix): o teclado do Android em TV box abre e fecha
+    // sozinho na WebView, então não dependemos dele. Setas escolhem a tecla, OK digita.
+    const KB_ROWS = ['1234567890', 'qwertyuiop', 'asdfghjkl-', 'zxcvbnm.@:'];
+    function openKeyboard(el) {
+        const dlg = document.createElement('dialog');
+        dlg.className = 'tv-kbd';
+        const isSearch = !!el.closest('form.search, #search-form');
+        const upper = el.type !== 'search' && el.type !== 'url' && el.type !== 'email' && /c[oó]digo|code|XXXX/i.test(el.placeholder || el.getAttribute('aria-label') || '');
+        const label = el.getAttribute('aria-label') || el.placeholder || '';
+        dlg.innerHTML = `<div class="tv-kbd-box">
+            <div class="tv-kbd-label"></div>
+            <div class="tv-kbd-text"><span></span><i></i></div>
+            <div class="tv-kbd-keys">${KB_ROWS.map((r) => `<div class="tv-kbd-row">${[...r].map((c) => `<button type="button" data-k="${c}">${upper ? c.toUpperCase() : c}</button>`).join('')}</div>`).join('')}
+                <div class="tv-kbd-row tv-kbd-wide">
+                    <button type="button" data-k=" " class="tv-kbd-space">${esc(t('kbd.space'))}</button>
+                    <button type="button" data-k="del">⌫ ${esc(t('kbd.del'))}</button>
+                    <button type="button" data-k="clear">${esc(t('kbd.clear'))}</button>
+                    <button type="button" data-k="ok" class="tv-kbd-ok">${esc(isSearch ? t('kbd.search') : t('kbd.ok'))}</button>
+                </div>
+            </div></div>`;
+        dlg.querySelector('.tv-kbd-label').textContent = label;
+        const shown = dlg.querySelector('.tv-kbd-text span');
+        const sync = () => { shown.textContent = el.value; };
+        sync();
+        const set = (v) => {
+            el.value = v;
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            sync();
+        };
+        dlg.addEventListener('click', (e) => {
+            const b = e.target.closest('button[data-k]');
+            if (!b) return;
+            const k = b.dataset.k;
+            if (k === 'del') set(el.value.slice(0, -1));
+            else if (k === 'clear') set('');
+            else if (k === 'ok') {
+                dlg.close();
+                const form = el.form;
+                if (form) { if (form.requestSubmit) form.requestSubmit(); else form.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true })); }
+            } else set(el.value + (upper ? k.toUpperCase() : k));
+        });
+        dlg.addEventListener('close', () => {
+            dlg.remove();
+            editing = null;
+            if (el.isConnected) focusEl(el);
+        });
+        document.body.appendChild(dlg);
+        dlg.showModal();
+        editing = null;
+        dlg.querySelector('button[data-k="q"], button[data-k="a"]').focus({ preventScroll: true });
+    }
+    const esc = (v) => String(v).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
     document.addEventListener('focusin', (e) => {
         const el = e.target;

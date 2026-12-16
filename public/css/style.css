@@ -562,7 +562,7 @@ html.is-tv::-webkit-scrollbar, .is-tv .row-scroll::-webkit-scrollbar { display: 
 @supports not (aspect-ratio: 1 / 1) {
     .poster { height: 0; padding-top: 150%; }
     .poster.landscape { padding-top: 56.25%; }
-    .poster.resume { height: 0; }
+    .poster.resume, .continue-card .poster.resume { height: 0; padding: 150% 0 0; }
     .ep-thumb { height: 79px; }
     .avatar-sm { height: 30px; }
     .avatar-lg, .profile-pencil { height: clamp(84px, 16vw, 128px); }
@@ -620,3 +620,18 @@ html.is-tv, .is-tv * { scroll-behavior: auto !important; }
 
 /* Fonte usada da última vez (topo da lista de fontes) */
 .saved-source .stream-saved { border: 1px solid var(--accent, #8b5cf6); }
+.tv-heavy { display: block; margin-top: 4px; font-size: 12px; color: #f5b971; }
+
+/* Teclado do V+ na TV */
+.tv-kbd { border: 0; padding: 0; background: transparent; max-width: none; }
+.tv-kbd::backdrop { background: rgba(0, 0, 0, .7); }
+.tv-kbd-box { background: #1a1530; border: 1px solid #3a2f66; border-radius: 16px; padding: 20px 24px; width: 620px; }
+.tv-kbd-label { color: var(--muted); font-size: 14px; margin-bottom: 6px; }
+.tv-kbd-text { background: #0e0b1c; border-radius: 10px; padding: 10px 14px; font-size: 22px; min-height: 30px; margin-bottom: 14px; color: #fff; white-space: pre; overflow: hidden; }
+.tv-kbd-text i { display: inline-block; width: 2px; height: 24px; background: var(--accent); vertical-align: middle; margin-left: 2px; }
+.tv-kbd-row { display: flex; justify-content: center; margin-bottom: 6px; }
+.tv-kbd-row button { width: 52px; height: 44px; margin: 0 3px; border: 0; border-radius: 8px; background: #2b2450; color: #fff; font-size: 20px; font-family: inherit; }
+.tv-kbd-wide button { width: auto; padding: 0 16px; font-size: 16px; }
+.tv-kbd-wide .tv-kbd-space { width: 180px; }
+.tv-kbd-row .tv-kbd-ok { background: var(--accent); font-weight: 700; }
+.tv-kbd-row button:focus { outline: none; background: #fff; color: #120e24; box-shadow: 0 0 0 3px #fff; }
