@@ -416,7 +416,13 @@ body { padding-bottom: env(safe-area-inset-bottom); }
     background: var(--bg-2); border: 1px solid var(--line); border-radius: 16px;
     box-shadow: 0 24px 60px rgba(0, 0, 0, .45);
 }
-.auth-brand { font-size: 38px; font-weight: 800; letter-spacing: -.03em; line-height: 1; }
+/* Logo (imagem) no lugar do texto "V+": o texto fica no HTML para leitores de tela. */
+.auth-brand { font-size: 0; line-height: 0; color: transparent; }
+.auth-brand::before {
+    content: ""; display: inline-block; width: 84px; height: 84px;
+    background: url("../icon-192.png") center / contain no-repeat;
+    filter: drop-shadow(0 8px 22px rgba(122, 22, 255, .45));
+}
 .auth-brand span { color: var(--plus); }
 .auth-card h1 { margin-top: 14px; font-size: 21px; }
 .auth-sub { margin: 6px 0 20px; }
