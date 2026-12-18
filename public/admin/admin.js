@@ -233,6 +233,7 @@ function userRows(u) {
                 if (await act('POST', `users/${u.id}/update`, { blocked: !u.blocked })) { toast(u.blocked ? 'Liberado' : 'Bloqueado'); refresh(); }
             }),
             btn('+30 dias', async () => { if (await act('POST', `users/${u.id}/update`, { extendDays: 30 })) { toast('Renovado por 30 dias'); refresh(); } }),
+            btn('+1 ano', async () => { if (await act('POST', `users/${u.id}/update`, { extendDays: 365 })) { toast('Renovado por 1 ano'); refresh(); } }),
             btn('Novo código', async () => {
                 if (!confirm(`Gerar um novo código para "${u.label}"? O código antigo para de funcionar e todos os aparelhos saem.`)) return;
                 const r = await act('POST', `users/${u.id}/regenerate`, {});

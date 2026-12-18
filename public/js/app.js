@@ -196,14 +196,28 @@ async function findStream(type, videoId, preferredUrl, prevStream, serverOnline)
     const results = sources.map((a) => fetchResource(a, 'stream', type, videoId)
         .then((r) => (Array.isArray(r.streams) ? r.streams : []))
         .catch(() => []));
-    for (let i = 0; i < sources.length; i++) {
-        const streams = await results[i];
-        const stream = prevStream && sources[i].transportUrl === preferredUrl
-            ? pickSimilarStream(streams, prevStream, serverOnline)
-            : streams.find((s) => playable(streamKind(s), serverOnline));
-        if (stream) return { stream, addon: sources[i] };
-    }
-    return null;
+    const pick = (i, streams) => (prevStream && sources[i].transportUrl === preferredUrl
+        ? pickSimilarStream(streams, prevStream, serverOnline)
+        : streams.find((s) => playable(streamKind(s), serverOnline)));
+    // Respeita a ordem de preferência, mas sem ficar preso a um addon lento:
+    // passados 2,5s, aceita a primeira fonte tocável de quem já respondeu.
+    const done = sources.map(() => null);
+    let impatient = false;
+    return new Promise((resolve) => {
+        let settled = false;
+        const check = () => {
+            if (settled) return;
+            for (let i = 0; i < sources.length; i++) {
+                if (done[i] === null) { if (impatient) continue; return; }
+                const stream = pick(i, done[i]);
+                if (stream) { settled = true; return resolve({ stream, addon: sources[i] }); }
+            }
+            if (done.every((x) => x !== null)) { settled = true; resolve(null); }
+        };
+        setTimeout(() => { impatient = true; check(); }, 2500);
+        results.forEach((p, i) => p.then((streams) => { done[i] = streams; check(); }));
+        check();
+    });
 }
 
 async function resumeItem(id, btn) {
@@ -266,7 +280,7 @@ async function quickPlay(preview, card) {
             await new Promise((resolve) => {
                 let left = addons.length;
                 let grace = null;
-                const hardStop = setTimeout(resolve, 12000);
+                const hardStop = setTimeout(resolve, 8000);
                 const finish = () => { clearTimeout(hardStop); clearTimeout(grace); resolve(); };
                 if (!left) finish();
                 addons.forEach((a, i) => fetchResource(a, 'stream', 'movie', id)
@@ -276,7 +290,7 @@ async function quickPlay(preview, card) {
                         groups[i].status = 'ready';
                         if (--left === 0) return finish();
                         // já tem algo tocável: espera só mais um pouco pelos outros addons
-                        if (!grace && pickBestStream(d, store.getState()).stream) grace = setTimeout(finish, 1500);
+                        if (!grace && pickBestStream(d, store.getState()).stream) grace = setTimeout(finish, 700);
                     }));
             });
             best = pickBestStream(d, store.getState());
@@ -642,6 +656,28 @@ function renderAddon(addon) {
 // ---------------------------------------------------------------------------
 // Eventos globais (delegação)
 // ---------------------------------------------------------------------------
+// Passou o mouse no pôster de filme: já pede as fontes (ficam em cache), então o clique
+// costuma achar tudo pronto em vez de esperar os addons.
+let prefetchTimer = null;
+document.addEventListener('pointerover', (e) => {
+    const el = e.target.closest?.('[data-action="quick-play"]');
+    if (!el || el.dataset.prefetched) return;
+    clearTimeout(prefetchTimer);
+    prefetchTimer = setTimeout(() => {
+        el.dataset.prefetched = '1';
+        try {
+            const { id } = JSON.parse(el.dataset.preview);
+            store.getState().ctx.addons
+                .filter((a) => supports(a.manifest, 'stream', 'movie', id))
+                .forEach((a) => fetchResource(a, 'stream', 'movie', id).catch(() => {}));
+        } catch { /* ignora */ }
+    }, 250);
+});
+document.addEventListener('pointerout', (e) => {
+    const el = e.target.closest?.('[data-action="quick-play"]');
+    if (el && !el.contains(e.relatedTarget)) clearTimeout(prefetchTimer);
+});
+
 document.addEventListener('click', (e) => {
     const el = e.target.closest('[data-action]');
     if (!el || el.tagName === 'SELECT') return;

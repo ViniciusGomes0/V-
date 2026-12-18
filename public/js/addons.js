@@ -9,6 +9,8 @@ export const DEFAULT_ADDON_URLS = [CINEMETA_URL, DEMO_ADDON_URL];
 
 const MANIFEST_PATH = '/manifest.json';
 const REQUEST_TIMEOUT_MS = 15000;
+// Fontes: addon que não responde em 8s quase nunca responde depois; não segura o "Assistir".
+const STREAM_TIMEOUT_MS = 8000;
 // Respostas ficam guardadas por pouco tempo: o app pode ficar aberto dias (PC, TV)
 // e os catálogos de lançamentos mudam todo dia.
 const CACHE_TTL_MS = 20 * 60 * 1000;
@@ -24,11 +26,11 @@ export function normalizeTransportUrl(input) {
     return parsed.toString();
 }
 
-async function fetchJSON(url) {
+async function fetchJSON(url, timeoutMs = REQUEST_TIMEOUT_MS) {
     const hit = cache.get(url);
     if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.promise;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(new Error(t('addons.timeout'))), timeoutMs);
     const promise = fetch(url, { signal: controller.signal })
         .then((resp) => {
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -71,7 +73,7 @@ export function resourceUrl(transportUrl, resource, type, id, extra = {}) {
 }
 
 export function fetchResource(addon, resource, type, id, extra) {
-    return fetchJSON(resourceUrl(addon.transportUrl, resource, type, id, extra));
+    return fetchJSON(resourceUrl(addon.transportUrl, resource, type, id, extra), resource === 'stream' ? STREAM_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
 }
 
 const resourceName = (r) => (typeof r === 'string' ? r : r && r.name);
