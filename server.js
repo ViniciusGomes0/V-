@@ -1119,7 +1119,8 @@ async function runDesktop() {
     // Porta ocupada por outro programa: tenta portas fixas antes de uma aleatória, para o
     // endereço (e com ele o login salvo no localStorage) se repetir entre aberturas.
     let port;
-    for (const p of [PORT, PORT + 10, PORT + 20, PORT + 30, 0]) {
+    // (longe de 4170–4182, que são do servidor de desenvolvimento e das ferramentas)
+    for (const p of [PORT, PORT + 100, PORT + 200, PORT + 300, 0]) {
         try {
             port = await listen(appServer, p);
             break;

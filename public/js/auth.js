@@ -126,13 +126,26 @@ async function ping(token) {
     }
 }
 
+// O ID também vai num cookie: o localStorage é separado por porta, mas o cookie vale para
+// 127.0.0.1 em qualquer porta. Assim o app de Windows aberto numa porta diferente continua
+// sendo o mesmo aparelho (antes, cada porta nova gastava uma vaga do código).
+const DEVICE_COOKIE = 'vplus_device';
+const VALID_ID = /^[A-Za-z0-9_-]{16,64}$/;
+
+function cookieDeviceId() {
+    const m = document.cookie.match(/(?:^|;\s*)vplus_device=([A-Za-z0-9_-]{16,64})(?:;|$)/);
+    return m ? m[1] : '';
+}
+
 function deviceId() {
-    if (fixedDeviceId) return fixedDeviceId;
-    let id = localStorage.getItem(KEY.device);
-    if (!id || !/^[A-Za-z0-9_-]{16,64}$/.test(id)) {
+    let id = fixedDeviceId || cookieDeviceId() || localStorage.getItem(KEY.device) || '';
+    if (!VALID_ID.test(id)) {
         const bytes = crypto.getRandomValues(new Uint8Array(18));
         id = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-        localStorage.setItem(KEY.device, id);
+    }
+    localStorage.setItem(KEY.device, id);
+    if (cookieDeviceId() !== id) {
+        document.cookie = `${DEVICE_COOKIE}=${id}; max-age=${10 * 365 * 24 * 3600}; path=/; SameSite=Lax${location.protocol === 'https:' ? '; Secure' : ''}`;
     }
     return id;
 }
