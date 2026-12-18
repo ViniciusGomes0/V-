@@ -370,26 +370,37 @@ export function mountPlayer(root, payload, store) {
     // O navegador (ou a TV box) toca o áudio mas não decodifica a imagem (HEVC/x265, 10 bits,
     // 4K…): o tempo anda e a largura do vídeo fica 0 (ou nenhum quadro é decodificado).
     // Troca sozinho para outra fonte; só sem alternativa avisa e oferece o player da TV.
+    // TV box fraca (BTV) demora a ligar o decodificador de imagem: nos primeiros segundos a
+    // largura/contagem de quadros ainda vem 0 mesmo com o vídeo aparecendo. Por isso só julga
+    // depois de 4s tocando e só se continuar sem imagem numa segunda leitura, 2s depois.
+    // Conta o tempo tocado desde que este vídeo começou (ou desde o último salto), não a posição
+    // do filme: ao "Continuar de 58 min" o currentTime já começa alto.
     let picChecked = false;
+    let suspectAt = 0;
+    let suspectFrames = 0;
+    let playedFrom = -1;
+    video.addEventListener('seeking', () => { playedFrom = -1; suspectAt = 0; });
     const picCheck = setInterval(() => {
-        if (destroyed || picChecked || switching || !mediaUrl || video.paused || video.currentTime < 1.5) return;
+        if (destroyed || picChecked || switching || !mediaUrl || video.paused) return;
+        if (playedFrom < 0) { playedFrom = video.currentTime; return; }
+        if (video.currentTime - playedFrom < 4) return;
+        const frames = video.webkitDecodedFrameCount;
+        const hasPicture = video.videoWidth > 0 && !(typeof frames === 'number' && frames === 0);
+        if (hasPicture) {
+            picChecked = true;
+            clearInterval(picCheck);
+            if (!triedTranscode) markPicture(stream);
+            return;
+        }
+        if (!suspectAt) { suspectAt = video.currentTime; suspectFrames = frames || 0; return; }
+        if (video.currentTime - suspectAt < 2) return;
+        // Quadros chegando (mesmo com a largura ainda 0): tem imagem.
+        if (typeof frames === 'number' && frames > suspectFrames) { suspectAt = 0; return; }
         picChecked = true;
         clearInterval(picCheck);
-        const frames = video.webkitDecodedFrameCount;
-        if (video.videoWidth > 0 && !(typeof frames === 'number' && frames === 0)) { if (!triedTranscode) markPicture(stream); return; }
         noPicture();
     }, 1000);
     cleanups.push(() => clearInterval(picCheck));
-    // Largura 0 já com os metadados = não há imagem que este navegador mostre: nem espera tocar.
-    video.addEventListener('loadedmetadata', () => {
-        if (destroyed || picChecked || switching || video.videoWidth > 0) return;
-        setTimeout(() => {
-            if (destroyed || picChecked || switching || video.videoWidth > 0) return;
-            picChecked = true;
-            clearInterval(picCheck);
-            noPicture();
-        }, 1200);
-    });
 
     function noPicture() {
         const s = store.getState();

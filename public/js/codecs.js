@@ -3,10 +3,16 @@
 // detecção dessas fontes "pesadas" e a memória das fontes que já deram tela preta.
 
 const HEAVY = /hevc|x\.?265|h\.?265|10.?bit|\bhdr|dolby.?vision|\bdv\b|2160p|\b4k\b|\buhd\b|remux|\bav1\b/i;
-const NO_PIC_KEY = 'vplus.noPicture';     // fontes que já deram tela preta (url/infoHash)
-const HEAVY_BAD_KEY = 'vplus.heavyBad';   // este aparelho já falhou com uma fonte pesada
-const HEAVY_GOOD_KEY = 'vplus.heavyGood'; // este aparelho já mostrou a imagem de uma fonte pesada
+const NO_PIC_KEY = 'vplus.noPicture2';     // fontes que já deram tela preta (url/infoHash)
+const HEAVY_BAD_KEY = 'vplus.heavyBad2';   // este aparelho já falhou com uma fonte pesada
+const HEAVY_GOOD_KEY = 'vplus.heavyGood2'; // este aparelho já mostrou a imagem de uma fonte pesada
 const MAX_REMEMBERED = 200;
+
+// A primeira versão julgava cedo demais e, na BTV, marcou fontes boas como "tela preta".
+// Essas marcações antigas não valem: apaga e começa do zero.
+try {
+    ['vplus.noPicture', 'vplus.heavyBad', 'vplus.heavyGood'].forEach((k) => localStorage.removeItem(k));
+} catch { /* sem armazenamento */ }
 
 const text = (s) => `${s.name || ''} ${s.title || ''} ${s.description || ''} ${s.behaviorHints?.filename || ''}`;
 const keyOf = (s) => s?.url || s?.infoHash || '';
