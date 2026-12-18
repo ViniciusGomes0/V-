@@ -30,12 +30,15 @@ async function fetchJSON(url, timeoutMs = REQUEST_TIMEOUT_MS) {
     const hit = cache.get(url);
     if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.promise;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(new Error(t('addons.timeout'))), timeoutMs);
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
     const promise = fetch(url, { signal: controller.signal })
         .then((resp) => {
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
             return resp.json();
         })
+        // Chrome < 98 (TV box) ignora o motivo do abort() e daria "The user aborted a request."
+        .catch((e) => { throw timedOut ? new Error(t('addons.timeout')) : e; })
         .finally(() => clearTimeout(timer));
     const entry = { promise, at: Date.now() };
     cache.set(url, entry);
