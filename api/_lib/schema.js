@@ -41,6 +41,8 @@ create table if not exists profiles (
     created_at timestamptz not null default now()
 );
 create index if not exists profiles_user_idx on profiles (user_id);
+-- Personagem da foto do perfil (public/js/avatars.js); 0 = só a inicial do nome.
+alter table profiles add column if not exists icon integer not null default 0 check (icon between 0 and 63);
 
 -- Biblioteca / "Continuar assistindo" de cada perfil (um item por filme ou série).
 create table if not exists library_items (

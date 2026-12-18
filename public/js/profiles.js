@@ -7,6 +7,7 @@ import { lang } from './i18n.js';
 import { apiPost } from './auth.js';
 import { bindLibrary } from './store.js';
 import { esc } from './util.js';
+import { AVATAR_ICONS, avatarIconSvg } from './avatars.js';
 
 const KEY = {
     list: 'vplus.profiles',                // última lista vinda do servidor (para abrir sem internet)
@@ -32,6 +33,8 @@ const TEXT = {
         name: 'Nome',
         namePh: 'Ex.: Ana',
         color: 'Cor',
+        picture: 'Foto do perfil',
+        initial: 'Inicial do nome',
         save: 'Salvar',
         create: 'Criar perfil',
         cancel: 'Cancelar',
@@ -56,6 +59,8 @@ const TEXT = {
         name: 'Name',
         namePh: 'E.g. Anna',
         color: 'Color',
+        picture: 'Profile picture',
+        initial: 'Name initial',
         save: 'Save',
         create: 'Create profile',
         cancel: 'Cancel',
@@ -80,6 +85,8 @@ const TEXT = {
         name: 'Nombre',
         namePh: 'Ej.: Ana',
         color: 'Color',
+        picture: 'Foto del perfil',
+        initial: 'Inicial del nombre',
         save: 'Guardar',
         create: 'Crear perfil',
         cancel: 'Cancelar',
@@ -102,6 +109,8 @@ const load = (store, key, fallback) => {
 
 export function avatarHtml(profile, cls = '') {
     const color = AVATAR_COLORS[profile.avatar] || AVATAR_COLORS[0];
+    const art = avatarIconSvg(profile.icon);
+    if (art) return `<span class="avatar has-art ${cls}" style="--av:${color}" aria-hidden="true">${art}</span>`;
     const letter = (profile.name || '?').trim().charAt(0).toUpperCase() || '?';
     return `<span class="avatar ${cls}" style="--av:${color}" aria-hidden="true">${esc(letter)}</span>`;
 }
@@ -167,7 +176,11 @@ function showPicker(initial) {
         function renderForm() {
             const first = profiles.length === 0;
             const used = new Set(profiles.map((x) => x.avatar));
-            const p = editing || { name: '', avatar: Math.max(0, AVATAR_COLORS.findIndex((_, i) => !used.has(i))) };
+            const p = editing || { name: '', avatar: Math.max(0, AVATAR_COLORS.findIndex((_, i) => !used.has(i))), icon: 0 };
+            const icon = Number(p.icon) || 0;
+            const color = AVATAR_COLORS[p.avatar] || AVATAR_COLORS[0];
+            const initial = (p.name || '?').trim().charAt(0).toUpperCase() || '?';
+            const iconName = (it) => it.name[lang] || it.name['pt-BR'];
             overlay.innerHTML = `
                 <form class="auth-card profile-form" autocomplete="off" novalidate>
                     <div class="auth-brand">V<span>+</span></div>
@@ -177,6 +190,20 @@ function showPicker(initial) {
                     <label class="auth-label"><span>${esc(tr('name'))}</span>
                         <input class="auth-input profile-input" name="name" maxlength="20" placeholder="${esc(tr('namePh'))}" value="${esc(p.name)}">
                     </label>
+                    <fieldset class="icon-picker" style="--av:${color}">
+                        <legend>${esc(tr('picture'))}</legend>
+                        <div class="icon-grid">
+                            <label class="icon-opt" title="${esc(tr('initial'))}">
+                                <input type="radio" name="icon" value="0" ${icon === 0 ? 'checked' : ''} aria-label="${esc(tr('initial'))}">
+                                <span class="avatar"><b class="icon-initial">${esc(initial)}</b></span>
+                            </label>
+                            ${AVATAR_ICONS.map((it, i) => `
+                                <label class="icon-opt" title="${esc(iconName(it))}">
+                                    <input type="radio" name="icon" value="${i + 1}" ${icon === i + 1 ? 'checked' : ''} aria-label="${esc(iconName(it))}">
+                                    <span class="avatar has-art">${avatarIconSvg(i + 1)}</span>
+                                </label>`).join('')}
+                        </div>
+                    </fieldset>
                     <fieldset class="avatar-picker">
                         <legend>${esc(tr('color'))}</legend>
                         ${AVATAR_COLORS.map((c, i) => `
@@ -193,8 +220,13 @@ function showPicker(initial) {
             const form = overlay.querySelector('form');
             const input = form.querySelector('.profile-input');
             const preview = form.querySelector('.profile-preview');
+            const iconPicker = form.querySelector('.icon-picker');
             const refresh = () => {
-                preview.innerHTML = avatarHtml({ name: input.value || '?', avatar: Number(form.avatar.value) }, 'avatar-lg');
+                const avatar = Number(form.avatar.value);
+                preview.innerHTML = avatarHtml({ name: input.value || '?', avatar, icon: Number(form.icon.value) }, 'avatar-lg');
+                iconPicker.style.setProperty('--av', AVATAR_COLORS[avatar] || AVATAR_COLORS[0]);
+                const letter = (input.value || '?').trim().charAt(0).toUpperCase() || '?';
+                iconPicker.querySelector('.icon-initial').textContent = letter;
             };
             input.addEventListener('input', refresh);
             form.addEventListener('change', refresh);
@@ -207,7 +239,7 @@ function showPicker(initial) {
             const name = form.name.value.trim();
             if (!name) { error = tr('bad_name'); return renderForm(); }
             btn.disabled = true;
-            const body = { name, avatar: Number(form.avatar.value) };
+            const body = { name, avatar: Number(form.avatar.value), icon: Number(form.icon.value) };
             try {
                 const { status, data } = editing
                     ? await apiPost('profiles/update', { ...body, id: editing.id })

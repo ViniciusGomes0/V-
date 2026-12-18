@@ -474,6 +474,13 @@ body { padding-bottom: env(safe-area-inset-bottom); }
 .avatar-sm { width: 30px; font-size: 15px; border-radius: 6px; }
 .avatar-lg { width: clamp(84px, 16vw, 128px); font-size: clamp(36px, 7vw, 56px); border-radius: 12px; }
 .avatar-add { background: transparent; border: 2px dashed var(--line); color: var(--muted); font-weight: 400; }
+/* Personagem desenhado (js/avatars.js) por cima da cor do perfil */
+.avatar.has-art { position: relative; overflow: hidden; }
+.avatar.has-art::before {
+    content: ""; position: absolute; top: 0; right: 0; bottom: 0; left: 0; pointer-events: none;
+    background: radial-gradient(circle at 30% 18%, rgba(255, 255, 255, .28), transparent 60%);
+}
+.avatar-art { position: relative; display: block; width: 100%; height: 100%; filter: drop-shadow(0 2px 2px rgba(0, 0, 0, .25)); }
 
 .profile-btn {
     margin-left: auto; display: inline-flex; align-items: center; gap: 8px; height: 34px; max-width: 180px; padding: 0 14px 0 3px;
@@ -509,6 +516,20 @@ body { padding-bottom: env(safe-area-inset-bottom); }
 .profile-form .profile-preview { margin: 6px 0 18px; }
 .avatar-picker { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; border: 0; padding: 0; margin: 14px 0 0; }
 .avatar-picker legend { width: 100%; text-align: left; color: var(--muted); font-size: 13px; margin-bottom: 8px; padding: 0; }
+.profile-preview .avatar { box-shadow: 0 14px 34px rgba(0, 0, 0, .45); }
+.icon-picker { border: 0; padding: 0; margin: 14px 0 0; }
+.icon-picker legend { width: 100%; text-align: left; color: var(--muted); font-size: 13px; margin-bottom: 8px; padding: 0; }
+.icon-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
+.icon-opt { position: relative; display: block; cursor: pointer; }
+.icon-opt input { position: absolute; opacity: 0; pointer-events: none; }
+.icon-opt .avatar {
+    display: grid; width: 100%; border-radius: 10px; border: 3px solid transparent; box-sizing: border-box;
+    transition: transform .15s, border-color .15s, box-shadow .15s;
+}
+.icon-initial { font-size: 20px; }
+.icon-opt:hover .avatar { transform: translateY(-2px); }
+.icon-opt input:checked + .avatar { border-color: var(--text); box-shadow: 0 0 0 3px rgba(122, 22, 255, .55); }
+.icon-opt input:focus-visible + .avatar { box-shadow: 0 0 0 3px var(--accent); }
 .swatch { cursor: pointer; }
 .swatch input { position: absolute; opacity: 0; pointer-events: none; }
 .swatch span { display: block; width: 28px; height: 28px; border-radius: 50%; background: var(--av); border: 3px solid transparent; box-shadow: 0 0 0 1px var(--line); }
@@ -581,6 +602,7 @@ html.is-tv::-webkit-scrollbar, .is-tv .row-scroll::-webkit-scrollbar { display: 
     .is-tv .grid { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
 }
 .is-tv .swatch input:focus + span { box-shadow: 0 0 0 3px #fff; }
+.is-tv .icon-opt input:focus + .avatar { border-color: #fff; transform: scale(1.12); }
 .is-tv .profile-tile:focus { outline-offset: 4px; border-radius: 14px; }
 .is-tv .profile-tile { transition: transform .15s; }
 .is-tv .profile-tile:focus { transform: scale(1.08); }
@@ -602,6 +624,7 @@ html.is-tv::-webkit-scrollbar, .is-tv .row-scroll::-webkit-scrollbar { display: 
     .ep-thumb { height: 79px; }
     .avatar-sm { height: 30px; }
     .avatar-lg, .profile-pencil { height: clamp(84px, 16vw, 128px); }
+    .icon-opt .avatar { height: 46px; }
 }
 /* Chrome < 86 não monta <fieldset> em flex: as cores do perfil ficavam uma embaixo da outra. */
 @supports not (aspect-ratio: 1 / 1) {

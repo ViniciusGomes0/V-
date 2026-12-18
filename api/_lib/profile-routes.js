@@ -39,6 +39,13 @@ function cleanAvatar(v) {
     return Number.isInteger(n) && n >= 0 && n <= 11 ? n : 0;
 }
 
+// Personagem da foto (public/js/avatars.js): 0 = só a inicial. Folga para novos personagens.
+const MAX_ICON = 63;
+function cleanIcon(v) {
+    const n = Number(v);
+    return Number.isInteger(n) && n >= 0 && n <= MAX_ICON ? n : 0;
+}
+
 function profileId(v) {
     const n = Number(v);
     if (!Number.isInteger(n) || n <= 0) throw new HttpError(400, 'bad_request', 'Perfil inválido.');
@@ -51,12 +58,12 @@ async function ownProfile(userId, id) {
     return { id: p.id, minMtime: new Date(p.created_at).getTime() - CLOCK_SLACK_MS };
 }
 
-const publicProfile = (p) => ({ id: p.id, name: p.name, avatar: p.avatar, createdAt: new Date(p.created_at).getTime() });
+const publicProfile = (p) => ({ id: p.id, name: p.name, avatar: p.avatar, icon: p.icon || 0, createdAt: new Date(p.created_at).getTime() });
 
 async function list(req, res) {
     requireJson(req);
     const userId = await sessionUserId(req);
-    const rows = await query('select id, name, avatar, created_at from profiles where user_id = $1 order by id', [userId]);
+    const rows = await query('select id, name, avatar, icon, created_at from profiles where user_id = $1 order by id', [userId]);
     send(res, 200, { profiles: rows.map(publicProfile), max: MAX_PROFILES });
 }
 
@@ -67,11 +74,11 @@ async function create(req, res) {
     const name = cleanName(body.name);
     // A contagem vai na mesma instrução do insert: dois cliques seguidos não passam do limite.
     const rows = await query(
-        `insert into profiles (user_id, name, avatar)
-         select $1, $2, $3
+        `insert into profiles (user_id, name, avatar, icon)
+         select $1, $2, $3, $5
          where (select count(*) from profiles where user_id = $1) < $4
-         returning id, name, avatar, created_at`,
-        [userId, name, cleanAvatar(body.avatar), MAX_PROFILES]
+         returning id, name, avatar, icon, created_at`,
+        [userId, name, cleanAvatar(body.avatar), MAX_PROFILES, cleanIcon(body.icon)]
     );
     if (!rows.length) throw new HttpError(403, 'profile_limit', `Limite de ${MAX_PROFILES} perfis.`);
     send(res, 201, { profile: publicProfile(rows[0]) });
@@ -82,8 +89,10 @@ async function update(req, res) {
     const userId = await sessionUserId(req);
     const body = await readJson(req);
     const rows = await query(
-        'update profiles set name = $3, avatar = $4 where id = $1 and user_id = $2 returning id, name, avatar, created_at',
-        [profileId(body.id), userId, cleanName(body.name), cleanAvatar(body.avatar)]
+        // App antigo (sem "icon" no pedido) não apaga o personagem escolhido em outro aparelho.
+        `update profiles set name = $3, avatar = $4, icon = coalesce($5, icon) where id = $1 and user_id = $2
+         returning id, name, avatar, icon, created_at`,
+        [profileId(body.id), userId, cleanName(body.name), cleanAvatar(body.avatar), body.icon === undefined ? null : cleanIcon(body.icon)]
     );
     if (!rows.length) throw new HttpError(404, 'not_found', 'Perfil não encontrado.');
     send(res, 200, { profile: publicProfile(rows[0]) });
