@@ -2,6 +2,7 @@
 // Usado pelo "Continuar assistindo" (app.js) e pelo "Próximo episódio" do player.
 
 import { streamKind, fetchResource, supports } from './addons.js';
+import { isHeavy, heavyOk, hadNoPicture } from './codecs.js';
 
 export function playable(kind, serverOnline) {
     if (kind === 'url' || kind === 'youtube' || kind === 'frame' || kind === 'external') return true;
@@ -31,6 +32,7 @@ export function pickSimilarStream(streams, prev, serverOnline) {
     const score = (s) => {
         let n = s.name && s.name === prev.name ? 5 : 0;
         if (streamKind(s) === streamKind(prev)) n += 1;
+        if (hadNoPicture(s) || (isHeavy(s) && !heavyOk(serverOnline))) n -= 50; // ficaria só no som
         tokens(`${s.name} ${s.title || s.description}`).forEach((tk) => { if (prevTok.has(tk)) n += 2; });
         return n;
     };

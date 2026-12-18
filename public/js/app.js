@@ -8,6 +8,7 @@ import { mountPlayer } from './player.js';
 import { playable, nextVideo, pickSimilarStream, findNextEpisode } from './episodes.js';
 import { t, lang, LANGS, setLang, applyStaticTranslations, formatDate } from './i18n.js';
 import { displayName, requestTitles, onTitles } from './titles.js';
+import { isHeavy, heavyOk, hadNoPicture } from './codecs.js';
 import { requireLogin } from './auth.js';
 import { chooseProfile, startLibrarySync } from './profiles.js';
 import { pullAccountAddons, watchAddonChanges } from './addon-sync.js';
@@ -514,14 +515,13 @@ function renderEpisodes(d, libItem) {
         </section>`;
 }
 
-// TV box: o navegador dela não mostra HEVC/x265, 10 bits, HDR/Dolby Vision nem 4K (só sai o som).
-const TV_HEAVY = /hevc|x\.?265|h\.?265|10.?bit|\bhdr|dolby.?vision|\bdv\b|2160p|\b4k\b|\buhd\b|remux|\bav1\b/i;
-const tvHeavy = (s) => TV_HEAVY.test(`${s.name || ''} ${s.title || ''} ${s.description || ''} ${s.behaviorHints?.filename || ''}`);
-/** Na TV: some com o que não toca e põe por último o que provavelmente fica só no som. */
+// Fonte que provavelmente toca só o som aqui (HEVC/x265, 10 bits, 4K… num navegador que não
+// mostra isso, ou que já deu tela preta neste aparelho).
+const soundOnly = (s, serverOnline) => hadNoPicture(s) || (isHeavy(s) && !heavyOk(serverOnline));
+/** Põe por último o que provavelmente fica só no som; na TV também some com o que não toca. */
 function tvOrder(list, serverOnline) {
-    if (!isTv) return list;
-    const ok = list.filter((s) => playable(streamKind(s), serverOnline));
-    return [...ok.filter((s) => !tvHeavy(s)), ...ok.filter(tvHeavy)];
+    const ok = isTv ? list.filter((s) => playable(streamKind(s), serverOnline)) : list;
+    return [...ok.filter((s) => !soundOnly(s, serverOnline)), ...ok.filter((s) => soundOnly(s, serverOnline))];
 }
 
 const KIND_LABEL = { url: 'HTTP', youtube: 'YouTube', torrent: 'Torrent', magnet: 'Magnet', frame: 'Embed', external: t('kind.external'), archive: t('kind.archive'), nzb: 'Usenet', unknown: '?' };
@@ -540,15 +540,15 @@ function playContext(d) {
 // --- Escolha automática da fonte (botão Assistir, estilo Netflix) ---
 const streamText = (s) => `${s.name || ''} ${s.title || ''} ${s.description || ''} ${s.behaviorHints?.filename || ''}`.toLowerCase();
 const audioOf = (s) => { const x = streamText(s); return /dual|multi/.test(x) ? 'dual' : /dublad|dubbed|\bdub\b|pt-?br|\bbr\b/.test(x) ? 'dub' : /legendad|subbed|\bleg\b/.test(x) ? 'leg' : ''; };
-function streamScore(s, prefAudio) {
+function streamScore(s, prefAudio, serverOnline) {
     const kind = streamKind(s);
     const x = streamText(s);
     let n = { url: 40, torrent: 15, youtube: 10, frame: 2, external: -50 }[kind] ?? -100; // link direto começa mais rápido
     if (!s.behaviorHints?.notWebReady) n += 10;
-    // 1080p é o equilíbrio: 4K costuma ser HEVC pesado e demora a carregar
-    n += /2160p|\b4k\b|uhd/.test(x) ? (isTv ? -10 : 4) : /1080p/.test(x) ? 9 : /720p/.test(x) ? 7 : /480p|\bsd\b/.test(x) ? 2 : 5;
-    if (/hevc|x\.?265|h\.?265|10.?bit|\bav1\b/.test(x)) n -= 4; // navegador nem sempre decodifica
-    if (isTv && tvHeavy(s)) n -= 40;
+    // 1080p é o equilíbrio: 4K é arquivo enorme (demora a começar) e quase sempre HEVC
+    n += /2160p|\b4k\b|uhd/.test(x) ? -6 : /1080p/.test(x) ? 9 : /720p/.test(x) ? 7 : /480p|\bsd\b/.test(x) ? 2 : 5;
+    if (/hevc|x\.?265|h\.?265|10.?bit|\bav1\b/.test(x)) n -= 4; // mais pesado de decodificar
+    if (soundOnly(s, serverOnline)) n -= 60; // tela preta: só se não houver mais nada
     const a = audioOf(s);
     if (prefAudio && a === prefAudio) n += 8;
     else if (!prefAudio && lang.startsWith('pt') && (a === 'dub' || a === 'dual')) n += 6;
@@ -562,7 +562,7 @@ function pickBestStream(d, state) {
     const serverOnline = state.server.status === 'online';
     const lastSrc = state.ctx.library[d.meta?.id || d.id]?.lastSource;
     const pending = d.streams.some((g) => g.status === 'loading');
-    if (lastSrc?.stream && (d.type === 'movie' || lastSrc.videoId === d.videoId) && playable(streamKind(lastSrc.stream), serverOnline)) {
+    if (lastSrc?.stream && (d.type === 'movie' || lastSrc.videoId === d.videoId) && playable(streamKind(lastSrc.stream), serverOnline) && !soundOnly(lastSrc.stream, serverOnline)) {
         return { stream: lastSrc.stream, addonName: lastSrc.addonName, transportUrl: lastSrc.transportUrl, pending: false };
     }
     const prefAudio = lastSrc?.stream ? audioOf(lastSrc.stream) : '';
@@ -572,7 +572,7 @@ function pickBestStream(d, state) {
         (g.streams || []).forEach((s, i) => {
             if (!playable(streamKind(s), serverOnline) || streamKind(s) === 'external') return;
             // ordem do addon também conta um pouco (addons já mandam as melhores primeiro)
-            const n = streamScore(s, prefAudio) + (g.transportUrl === lastSrc?.transportUrl ? 12 : 0) - Math.min(i, 10) * 0.3 - gi * 0.5;
+            const n = streamScore(s, prefAudio, serverOnline) + (g.transportUrl === lastSrc?.transportUrl ? 12 : 0) - Math.min(i, 10) * 0.3 - gi * 0.5;
             if (!best || n > best.n) best = { n, stream: s, addonName: g.addonName, transportUrl: g.transportUrl };
         });
     });
@@ -625,7 +625,7 @@ function renderStreams(d, state) {
                 <${tag} class="stream ${ok ? '' : 'disabled'}" ${attrs}>
                     <span class="stream-name">${esc(s.name || g.addonName)}</span>
                     <span class="stream-desc">${esc(title).replace(/\n/g, '<br>')}</span>
-                    <span class="kind kind-${kind}">${KIND_LABEL[kind]}</span>${isTv && tvHeavy(s) ? `<span class="tv-heavy">${esc(t('streams.tvHeavy'))}</span>` : ''}
+                    <span class="kind kind-${kind}">${KIND_LABEL[kind]}</span>${soundOnly(s, serverOnline) ? `<span class="tv-heavy">${esc(t('streams.tvHeavy'))}</span>` : ''}
                 </${tag}>`;
         }).join('');
         const last = g.transportUrl === lastUrl ? ` <span class="last-used">${esc(t('streams.lastUsed'))}</span>` : '';

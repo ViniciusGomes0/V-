@@ -17,6 +17,7 @@ const ICONS = {
     pause: '<path d="M7 4h3a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm7 0h3a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z"/>',
     back: '<path d="M12 5V2L7 6l5 4V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8Z"/><text x="12" y="16.2" text-anchor="middle" font-size="6.5" font-weight="700" font-family="system-ui,sans-serif">10</text>',
     forward: '<path d="M12 5V2l5 4-5 4V7a6 6 0 1 0 6 6h2a8 8 0 1 1-8-8Z"/><text x="12" y="16.2" text-anchor="middle" font-size="6.5" font-weight="700" font-family="system-ui,sans-serif">10</text>',
+    next: '<path d="M5 5.14v13.72a1 1 0 0 0 1.5.86l10-6.86a1 1 0 0 0 0-1.72l-10-6.86A1 1 0 0 0 5 5.14ZM17 5h2a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z"/>',
     volume: '<path d="M4 9v6h4l5 4V5L8 9H4Zm12.5 3a4.5 4.5 0 0 0-2.5-4.03v8.05A4.5 4.5 0 0 0 16.5 12ZM14 3.23v2.06a7 7 0 0 1 0 13.42v2.06a9 9 0 0 0 0-17.54Z"/>',
     volumeLow: '<path d="M4 9v6h4l5 4V5L8 9H4Zm12.5 3a4.5 4.5 0 0 0-2.5-4.03v8.05A4.5 4.5 0 0 0 16.5 12Z"/>',
     muted: '<path d="M4 9v6h4l5 4V5L8 9H4Zm12.6 3 2.7-2.7-1.4-1.4-2.7 2.7-2.7-2.7-1.4 1.4 2.7 2.7-2.7 2.7 1.4 1.4 2.7-2.7 2.7 2.7 1.4-1.4-2.7-2.7Z"/>',
@@ -41,6 +42,7 @@ export function controlsMarkup() {
                 <button class="pc-btn" data-pc="play" aria-label="${esc(t('pc.play'))}">${icon('play')}</button>
                 <button class="pc-btn" data-pc="back" aria-label="${esc(t('pc.back10'))}">${icon('back')}</button>
                 <button class="pc-btn" data-pc="forward" aria-label="${esc(t('pc.fwd10'))}">${icon('forward')}</button>
+                <button class="pc-btn" data-pc="next" aria-label="${esc(t('next.label'))}" title="${esc(t('next.label'))}" hidden>${icon('next')}</button>
                 <div class="pc-volume">
                     <button class="pc-btn" data-pc="mute" aria-label="${esc(t('pc.mute'))}">${icon('volume')}</button>
                     <input class="pc-vol" type="range" min="0" max="1" step="0.05" value="1" aria-label="${esc(t('pc.volume'))}">
@@ -299,6 +301,8 @@ export function setupControls({ player, video, flash, onBack }) {
         if (k === 'MediaPlayPause' || k === ' ') { toggle(); wake(); return true; }
         if (k === 'MediaPlay') { video.play().catch(() => {}); return true; }
         if (k === 'MediaPause') { video.pause(); return true; }
+        // Próximo (⏭) do controle: vai para o próximo episódio quando a série tem um.
+        if (k === 'MediaTrackNext' && !$('[data-pc="next"]').hidden) { $('[data-pc="next"]').click(); return true; }
         if (k === 'MediaFastForward' || k === 'MediaTrackNext') { skip(SKIP_S * 3); wake(); return true; }
         if (k === 'MediaRewind' || k === 'MediaTrackPrevious') { skip(-SKIP_S * 3); wake(); return true; }
         if (k === 'MediaStop') { onBack(); return true; }

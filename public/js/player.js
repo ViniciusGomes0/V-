@@ -8,6 +8,7 @@ import { controlsMarkup, setupControls } from './player-controls.js';
 import { setupTvCast } from './tv-cast.js';
 import { t, lang as uiLang } from './i18n.js';
 import { displayName } from './titles.js';
+import { isHeavy, heavyOk, hadNoPicture, markNoPicture, markPicture } from './codecs.js';
 
 // hls.js 1.7.5 copiado do npm (integridade sha512 conferida) para não depender de CDN externo.
 const HLS_JS_URL = '/vendor/hls-1.7.5.min.js';
@@ -326,13 +327,16 @@ export function mountPlayer(root, payload, store) {
         const resp = await fetchResource(addon, 'stream', preview.type, videoId).catch(() => null);
         const cur = QUALITY_RANK(stream);
         const audio = AUDIO(stream);
+        const online = isOnline();
+        const soundOnly = (s) => hadNoPicture(s) || (isHeavy(s) && !heavyOk(online));
         return (Array.isArray(resp?.streams) ? resp.streams : [])
             .filter((s) => keyOf(s) && keyOf(s) !== keyOf(stream) && ['url', 'torrent'].includes(streamKind(s)))
             .map((s, i) => {
                 const r = QUALITY_RANK(s);
                 // mesmo áudio (dublado/legendado) primeiro; depois as que tocam direto; depois
                 // qualidade igual ou um pouco menor (mais leve), e só por último maior
-                const score = (AUDIO(s) !== audio ? 100 : 0) + (s.behaviorHints?.notWebReady ? 10 : 0) + (r <= cur ? cur - r : 5 + r - cur);
+                // fontes que ficam só no som (HEVC/4K num navegador que não mostra) vão para o fim
+                const score = (soundOnly(s) ? 1000 : 0) + (AUDIO(s) !== audio ? 100 : 0) + (s.behaviorHints?.notWebReady ? 10 : 0) + (r <= cur ? cur - r : 5 + r - cur);
                 return { s, i, score };
             })
             .sort((x, y) => x.score - y.score || x.i - y.i)
@@ -363,19 +367,29 @@ export function mountPlayer(root, payload, store) {
     });
 
     // ---------- só som, tela preta ----------
-    // A TV box toca o áudio mas não decodifica a imagem (HEVC/x265, 10 bits, 4K…): o tempo
-    // anda e a largura do vídeo fica 0 (ou nenhum quadro é decodificado). Avisa e oferece
-    // o player da própria TV (decodificador de hardware) ou outra fonte.
+    // O navegador (ou a TV box) toca o áudio mas não decodifica a imagem (HEVC/x265, 10 bits,
+    // 4K…): o tempo anda e a largura do vídeo fica 0 (ou nenhum quadro é decodificado).
+    // Troca sozinho para outra fonte; só sem alternativa avisa e oferece o player da TV.
     let picChecked = false;
     const picCheck = setInterval(() => {
-        if (destroyed || picChecked || switching || !mediaUrl || video.paused || video.currentTime < 4) return;
+        if (destroyed || picChecked || switching || !mediaUrl || video.paused || video.currentTime < 1.5) return;
         picChecked = true;
         clearInterval(picCheck);
         const frames = video.webkitDecodedFrameCount;
-        if (video.videoWidth > 0 && !(typeof frames === 'number' && frames === 0)) return;
+        if (video.videoWidth > 0 && !(typeof frames === 'number' && frames === 0)) { if (!triedTranscode) markPicture(stream); return; }
         noPicture();
     }, 1000);
     cleanups.push(() => clearInterval(picCheck));
+    // Largura 0 já com os metadados = não há imagem que este navegador mostre: nem espera tocar.
+    video.addEventListener('loadedmetadata', () => {
+        if (destroyed || picChecked || switching || video.videoWidth > 0) return;
+        setTimeout(() => {
+            if (destroyed || picChecked || switching || video.videoWidth > 0) return;
+            picChecked = true;
+            clearInterval(picCheck);
+            noPicture();
+        }, 1200);
+    });
 
     function noPicture() {
         const s = store.getState();
@@ -386,9 +400,26 @@ export function mountPlayer(root, payload, store) {
             attach(hlsTranscodeUrl(serverUrl, mediaUrl)).then(() => { if (at > 0) video.currentTime = at; }).catch(onFatal);
             return;
         }
+        markNoPicture(stream); // não escolhe mais esta fonte sozinho neste aparelho
+        video.pause();
+        // Outra fonte do mesmo addon que mostre imagem: troca sem perguntar.
+        if (!switching && !destroyed) {
+            switching = true;
+            freshAlts().catch(() => []).then((alts) => {
+                if (destroyed) return;
+                switching = false;
+                const alt = alts.find((s) => !hadNoPicture(s) && (!isHeavy(s) || heavyOk(isOnline())));
+                if (alt) goTo(alt, 'nopic', video.currentTime > 1 ? video.currentTime : targetTime());
+                else noPictureMessage();
+            });
+            return;
+        }
+        noPictureMessage();
+    }
+
+    function noPictureMessage() {
         const tv = window.VPlusTV;
         const canExternal = !!(tv && typeof tv.openVideo === 'function' && /^https?:/.test(mediaUrl));
-        video.pause();
         saveProgress(true);
         showMessage(`<p>${esc(t('player.noPicture'))}</p><p class="muted small">${esc(t('player.noPictureSub'))}</p>
             <div class="player-msg-actions">
@@ -421,7 +452,7 @@ export function mountPlayer(root, payload, store) {
         if (racing || switching || destroyed) return;
         racing = true;
         const alts = (await freshAlts())
-            .filter((s) => streamKind(s) === 'url' && !s.behaviorHints?.notWebReady && safeUrl(s.url) && !isHlsUrl(s.url))
+            .filter((s) => streamKind(s) === 'url' && !s.behaviorHints?.notWebReady && safeUrl(s.url) && !isHlsUrl(s.url) && !hadNoPicture(s) && (!isHeavy(s) || heavyOk(isOnline())))
             .slice(0, MAX_RACERS);
         if (!racing || destroyed || switching) return;
         if (!alts.length) return; // nada para testar: os prazos normais continuam valendo
@@ -472,8 +503,8 @@ export function mountPlayer(root, payload, store) {
         if (switching || destroyed) return;
         switching = true;
         stopRace();
-        flash(t(reason === 'dead' && !everPlayed ? 'player.autoSwitch' : 'player.slowSwitch', { s: alt.name || addonName || '' }));
-        saveProgress(true);
+        flash(t(reason === 'nopic' ? 'player.noPictureSwitch' : reason === 'dead' && !everPlayed ? 'player.autoSwitch' : 'player.slowSwitch', { s: alt.name || addonName || '' }));
+        if (reason !== 'nopic') saveProgress(true); // não grava a fonte sem imagem como "última usada"
         const nextPayload = { ...payload, stream: alt, startAt: at > 0 ? at : undefined, tried: [...tried, keyOf(alt)].filter(Boolean) };
         setTimeout(() => { if (!destroyed) location.replace(`#/player?p=${encodePayload(nextPayload)}`); }, 300);
     }
@@ -562,6 +593,8 @@ export function mountPlayer(root, payload, store) {
         const bar = card.querySelector('.up-next-bar');
         const goBtn = card.querySelector('.up-next-go');
         const goText = card.querySelector('.up-next-text');
+        // Botão ⏭ fixo na barra de controles: só aparece se a série tiver um próximo episódio.
+        const barBtn = playerEl.querySelector('[data-pc="next"]');
         let target = null;    // Promise<{ next, payload|null }>
         let shown = false;
         let dismissed = false;
@@ -596,7 +629,17 @@ export function mountPlayer(root, payload, store) {
         })());
 
         const label = (nx) => [t('ep.tiny', { s: nx.season, e: nx.episode }), nx.title].filter(Boolean).join(' · ');
-        if (next?.videoId) titleEl.textContent = label(next);
+        const setBarBtn = (nx) => {
+            if (!barBtn) return;
+            barBtn.hidden = !nx;
+            if (nx) { barBtn.title = `${t('next.label')}: ${label(nx)}`; barBtn.setAttribute('aria-label', barBtn.title); }
+        };
+        if (next?.videoId) { titleEl.textContent = label(next); setBarBtn(next); }
+        else {
+            findNextEpisode(store.getState(), preview.type, preview.id, videoId)
+                .then((nx) => { if (!destroyed) setBarBtn(nx); })
+                .catch(() => {});
+        }
 
         function show() {
             if (shown || noNext) return;
@@ -621,8 +664,10 @@ export function mountPlayer(root, payload, store) {
             if (going) return;
             going = true;
             goBtn.disabled = true;
+            if (barBtn) barBtn.disabled = true;
             bar.style.width = '100%';
             goText.textContent = t('next.finding');
+            if (!shown) flash(t('next.finding'), 15000);
             const r = await resolveNext();
             if (destroyed) return;
             if (r.payload) {
@@ -632,6 +677,8 @@ export function mountPlayer(root, payload, store) {
                 location.hash = `#/detail/${encodeURIComponent(preview.type)}/${encodeURIComponent(preview.id)}/${encodeURIComponent(r.next.videoId)}`;
             } else {
                 going = false;
+                goBtn.disabled = false;
+                setBarBtn(null);
                 hide();
             }
         }
@@ -647,6 +694,7 @@ export function mountPlayer(root, payload, store) {
         video.addEventListener('timeupdate', onTime);
         video.addEventListener('ended', onEnded);
         goBtn.addEventListener('click', (e) => { e.stopPropagation(); go(); });
+        barBtn?.addEventListener('click', (e) => { e.stopPropagation(); go(); });
         card.querySelector('.up-next-close').addEventListener('click', (e) => { e.stopPropagation(); dismissed = true; hide(); });
         card.addEventListener('pointerdown', (e) => e.stopPropagation());
 
