@@ -318,7 +318,9 @@ function openAppWindow(url) {
         `--user-data-dir=${path.join(INSTALL_DIR, 'profile')}`,
         '--no-first-run',
         '--no-default-browser-check',
-        '--window-size=1280,800'
+        '--window-size=1280,800',
+        // Filme começa sozinho ao clicar em Assistir (sem o Edge/Chrome barrar vídeo com som).
+        '--autoplay-policy=no-user-gesture-required'
     ], { stdio: 'ignore' });
     log('janela aberta com', browser);
     return child;

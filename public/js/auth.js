@@ -189,7 +189,8 @@ function startHeartbeat() {
 function wireLogout() {
     const btn = document.getElementById('logout-btn');
     if (!btn) return;
-    btn.textContent = tr('logout');
+    btn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M10 3a1 1 0 0 1 0 2H6a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h4a1 1 0 1 1 0 2H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h4Zm5.3 4.3a1 1 0 0 1 1.4 0l4 4a1 1 0 0 1 0 1.4l-4 4a1 1 0 0 1-1.4-1.4l2.29-2.3H9a1 1 0 1 1 0-2h8.59l-2.3-2.3a1 1 0 0 1 0-1.4Z"/></svg><span></span>';
+    btn.lastChild.textContent = tr('logout');
     btn.hidden = false;
     btn.addEventListener('click', async () => {
         // Na TV é fácil apertar OK sem querer: confirma antes de sair.

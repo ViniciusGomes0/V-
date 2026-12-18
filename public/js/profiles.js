@@ -301,7 +301,7 @@ export async function chooseProfile() {
 function wireProfileButton(profile) {
     const btn = document.getElementById('profile-btn');
     if (!btn) return;
-    btn.innerHTML = avatarHtml(profile, 'avatar-sm');
+    btn.innerHTML = `${avatarHtml(profile, 'avatar-sm')}<span class="profile-btn-name">${esc(profile.name)}</span>`;
     btn.title = `${profile.name} · ${tr('switch')}`;
     btn.setAttribute('aria-label', btn.title);
     btn.hidden = false;

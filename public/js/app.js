@@ -106,9 +106,13 @@ function posterCard(meta, library) {
     const item = library[meta.id];
     const progress = item && item.duration && item.timeOffset ? Math.min(100, (item.timeOffset / item.duration) * 100) : 0;
     const year = meta.releaseInfo || meta.year || '';
+    // Filme: clicar no pôster já começa a tocar (a melhor fonte). O nome embaixo abre os detalhes.
+    const quick = meta.type === 'movie' && !isTv;
+    const qp = quick ? ` data-action="quick-play" data-preview="${esc(JSON.stringify({ id: meta.id, type: meta.type, name: meta.name, poster: meta.poster }))}"` : '';
     return `
-        <a class="card" href="${href.detail(meta.type, meta.id)}" title="${esc(displayName(meta.id, meta.name))}">
+        <a class="card ${quick ? 'quick' : ''}" href="${href.detail(meta.type, meta.id)}" title="${esc(displayName(meta.id, meta.name))}"${qp}>
             <div class="poster ${meta.posterShape === 'landscape' ? 'landscape' : ''}">
+                ${quick ? '<span class="play-overlay"><span class="play-circle"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span></span>' : ''}
                 ${img ? `<img loading="lazy" src="${esc(img)}" alt="">` : ''}
                 <span class="poster-fallback">${esc((meta.name || '?').slice(0, 1))}</span>
                 ${item?.watched ? `<span class="badge-watched" title="${esc(t('card.watched'))}">✓</span>` : ''}
@@ -239,6 +243,55 @@ async function resumeItem(id, btn) {
     }
 }
 
+/**
+ * Pôster de filme: pede as fontes a todos os addons, espera um pouco pelos que demoram
+ * e toca a melhor (mesma escolha do botão Assistir). Sem fonte → abre os detalhes.
+ */
+let quickBusy = false;
+async function quickPlay(preview, card) {
+    if (quickBusy) return;
+    quickBusy = true;
+    card.classList.add('loading');
+    toast(t('play.finding'));
+    const state = store.getState();
+    const id = preview.id;
+    const addons = state.ctx.addons.filter((a) => supports(a.manifest, 'stream', 'movie', id));
+    const groups = addons.map((a) => ({ transportUrl: a.transportUrl, addonName: a.manifest.name, status: 'loading', streams: [] }));
+    const d = { type: 'movie', id, meta: { id }, streams: groups };
+    const serverOnline = state.server.status === 'online';
+    try {
+        const saved = state.ctx.library[id]?.lastSource;
+        let best = saved?.stream && playable(streamKind(saved.stream), serverOnline) ? pickBestStream(d, state) : null;
+        if (!best?.stream) {
+            await new Promise((resolve) => {
+                let left = addons.length;
+                let grace = null;
+                const hardStop = setTimeout(resolve, 12000);
+                const finish = () => { clearTimeout(hardStop); clearTimeout(grace); resolve(); };
+                if (!left) finish();
+                addons.forEach((a, i) => fetchResource(a, 'stream', 'movie', id)
+                    .then((r) => { groups[i].streams = Array.isArray(r.streams) ? r.streams : []; })
+                    .catch(() => {})
+                    .finally(() => {
+                        groups[i].status = 'ready';
+                        if (--left === 0) return finish();
+                        // já tem algo tocável: espera só mais um pouco pelos outros addons
+                        if (!grace && pickBestStream(d, store.getState()).stream) grace = setTimeout(finish, 1500);
+                    }));
+            });
+            best = pickBestStream(d, store.getState());
+        }
+        if (!best.stream) throw new Error('none');
+        location.hash = href.player({ stream: best.stream, preview, videoId: id, addonName: best.addonName, transportUrl: best.transportUrl });
+    } catch {
+        toast(t('continue.noStreamAny'));
+        location.hash = href.detail('movie', id);
+    } finally {
+        card.classList.remove('loading');
+        quickBusy = false;
+    }
+}
+
 function emptyAddonsHint() {
     return `<div class="empty"><p>${esc(t('empty.noAddons'))}</p><a class="btn" href="#/addons">${esc(t('empty.install'))}</a></div>`;
 }
@@ -292,13 +345,18 @@ const screens = {
             </div>`;
         const els = { meta: root.querySelector('#meta'), episodes: root.querySelector('#episodes'), streams: root.querySelector('#streams'), backdrop: root.querySelector('#backdrop') };
         const last = {};
+        const detailEl = root.querySelector('.detail');
         return {
             update(state) {
                 const d = state.detail;
                 if (!d) return;
                 const libItem = state.ctx.library[d.id];
+                // Lista de fontes fechada ao abrir outro título/episódio: o botão Assistir já escolhe sozinho.
+                const key = `${d.id}|${d.videoId || ''}`;
+                if (last.key !== key) { detailEl.classList.remove('sources-open'); last.key = key; last.play = null; }
                 if (last.meta !== d.meta || last.status !== d.metaStatus || last.lib !== libItem) {
                     els.meta.innerHTML = renderMeta(d, libItem);
+                    last.play = null;
                     const bg = safeUrl(d.meta?.background);
                     els.backdrop.style.backgroundImage = bg ? `url("${bg.replace(/"/g, '%22')}")` : '';
                 }
@@ -307,6 +365,11 @@ const screens = {
                 }
                 if (last.streams !== d.streams || last.server !== state.server.status || (!d.videoId && last.meta !== d.meta)) {
                     els.streams.innerHTML = renderStreams(d, state);
+                }
+                const slot = els.meta.querySelector('.play-slot');
+                if (slot) {
+                    const html = renderPlay(d, state, libItem);
+                    if (html !== last.play) { slot.innerHTML = html; last.play = html; }
                 }
                 Object.assign(last, { meta: d.meta, status: d.metaStatus, season: d.season, videoId: d.videoId, streams: d.streams, lib: libItem, server: state.server.status });
             }
@@ -347,25 +410,14 @@ const screens = {
                 </form>
                 <p class="error" id="install-error"></p>
                 <div id="addon-list"></div>
-                <h2 class="section-title">${esc(t('addons.server'))}</h2>
-                <p class="muted small">${esc(t('addons.serverHelp'))}</p>
-                <form class="install" id="server-form">
-                    <input id="server-url" type="url" required>
-                    <button class="btn ghost">${esc(t('addons.saveTest'))}</button>
-                </form>
-                <p id="server-status" class="small"></p>
                 <h2 class="section-title">${esc(t('addons.localData'))}</h2>
                 <button class="btn ghost" data-action="reset-addons">${esc(t('addons.reset'))}</button>
             </div>`;
-        const serverInput = root.querySelector('#server-url');
-        serverInput.value = store.getState().ctx.settings.serverUrl;
+        // O servidor de streaming (torrents) não aparece mais aqui: é configuração interna,
+        // o app do Windows já usa o dele sozinho (ctx.settings.serverUrl).
         root.querySelector('#install-form').addEventListener('submit', (e) => {
             e.preventDefault();
             store.dispatch({ type: 'InstallAddon', url: root.querySelector('#install-url').value });
-        });
-        root.querySelector('#server-form').addEventListener('submit', (e) => {
-            e.preventDefault();
-            store.dispatch({ type: 'SetServerUrl', url: serverInput.value });
         });
         let lastAddons;
         return {
@@ -375,13 +427,6 @@ const screens = {
                 root.querySelector('#install-btn').textContent = installing ? t('addons.installing') : t('addons.install');
                 root.querySelector('#install-error').textContent = error || '';
                 if (!installing && !error && lastAddons && state.ctx.addons.length > lastAddons.length) root.querySelector('#install-url').value = '';
-                const s = state.server;
-                root.querySelector('#server-status').innerHTML = {
-                    online: `<span class="dot ok"></span> ${esc(t('addons.online'))}${s.version ? ' · v' + esc(s.version) : ''}`,
-                    offline: `<span class="dot off"></span> ${esc(t('addons.offline'))}`,
-                    checking: `<span class="dot"></span> ${esc(t('addons.checking'))}`,
-                    unknown: ''
-                }[s.status];
                 if (lastAddons !== state.ctx.addons) {
                     root.querySelector('#addon-list').innerHTML = state.ctx.addons.map(renderAddon).join('') || `<p class="muted">${esc(t('empty.noAddons'))}</p>`;
                     lastAddons = state.ctx.addons;
@@ -410,9 +455,11 @@ function renderMeta(d, libItem) {
                 <p class="desc">${esc(m.description || '')}</p>
                 ${people(esc(t('meta.director')), m.director)}${people(esc(t('meta.cast')), m.cast)}
                 <div class="actions">
-                    <button class="btn ${libItem?.inLibrary ? 'ghost' : ''}" data-action="toggle-library" data-preview="${esc(JSON.stringify(preview))}">
+                    <span class="play-slot"></span>
+                    <button class="btn ghost" data-action="toggle-library" data-preview="${esc(JSON.stringify(preview))}">
                         ${esc(libItem?.inLibrary ? t('meta.inLibrary') : t('meta.addLibrary'))}
                     </button>
+                    <button class="btn ghost" data-action="toggle-sources">${esc(t('play.otherSources'))}</button>
                 </div>
                 <p class="muted small">${esc(t('meta.source', { a: d.metaAddon || '' }))}</p>
             </div>
@@ -465,6 +512,73 @@ function tvOrder(list, serverOnline) {
 
 const KIND_LABEL = { url: 'HTTP', youtube: 'YouTube', torrent: 'Torrent', magnet: 'Magnet', frame: 'Embed', external: t('kind.external'), archive: t('kind.archive'), nzb: 'Usenet', unknown: '?' };
 
+/** Dados comuns para abrir o player num stream desta página. */
+function playContext(d) {
+    const meta = d.meta || {};
+    const video = (meta.videos || []).find((v) => v.id === d.videoId);
+    const preview = { id: meta.id || d.id, type: meta.type || d.type, name: meta.name || d.id, poster: meta.poster };
+    const nv = video && nextVideo(meta.videos, video);
+    const next = nv ? { videoId: nv.id, season: nv.season, episode: nv.episode, title: nv.name || nv.title } : undefined;
+    const payload = (stream, addonName, transportUrl) => ({ stream, preview, videoId: d.videoId, season: video?.season, episode: video?.episode, addonName, transportUrl, videoTitle: video?.name || video?.title, next });
+    return { video, preview, next, payload };
+}
+
+// --- Escolha automática da fonte (botão Assistir, estilo Netflix) ---
+const streamText = (s) => `${s.name || ''} ${s.title || ''} ${s.description || ''} ${s.behaviorHints?.filename || ''}`.toLowerCase();
+const audioOf = (s) => { const x = streamText(s); return /dual|multi/.test(x) ? 'dual' : /dublad|dubbed|\bdub\b|pt-?br|\bbr\b/.test(x) ? 'dub' : /legendad|subbed|\bleg\b/.test(x) ? 'leg' : ''; };
+function streamScore(s, prefAudio) {
+    const kind = streamKind(s);
+    const x = streamText(s);
+    let n = { url: 40, torrent: 15, youtube: 10, frame: 2, external: -50 }[kind] ?? -100; // link direto começa mais rápido
+    if (!s.behaviorHints?.notWebReady) n += 10;
+    // 1080p é o equilíbrio: 4K costuma ser HEVC pesado e demora a carregar
+    n += /2160p|\b4k\b|uhd/.test(x) ? (isTv ? -10 : 4) : /1080p/.test(x) ? 9 : /720p/.test(x) ? 7 : /480p|\bsd\b/.test(x) ? 2 : 5;
+    if (/hevc|x\.?265|h\.?265|10.?bit|\bav1\b/.test(x)) n -= 4; // navegador nem sempre decodifica
+    if (isTv && tvHeavy(s)) n -= 40;
+    const a = audioOf(s);
+    if (prefAudio && a === prefAudio) n += 8;
+    else if (!prefAudio && lang.startsWith('pt') && (a === 'dub' || a === 'dual')) n += 6;
+    return n;
+}
+/**
+ * Melhor fonte tocável já carregada: a da última vez neste vídeo; senão a de maior nota,
+ * com o addon usado da última vez na frente. `pending` = ainda há addon respondendo.
+ */
+function pickBestStream(d, state) {
+    const serverOnline = state.server.status === 'online';
+    const lastSrc = state.ctx.library[d.meta?.id || d.id]?.lastSource;
+    const pending = d.streams.some((g) => g.status === 'loading');
+    if (lastSrc?.stream && (d.type === 'movie' || lastSrc.videoId === d.videoId) && playable(streamKind(lastSrc.stream), serverOnline)) {
+        return { stream: lastSrc.stream, addonName: lastSrc.addonName, transportUrl: lastSrc.transportUrl, pending: false };
+    }
+    const prefAudio = lastSrc?.stream ? audioOf(lastSrc.stream) : '';
+    let best = null;
+    d.streams.forEach((g, gi) => {
+        if (g.status !== 'ready' && !Array.isArray(g.streams)) return;
+        (g.streams || []).forEach((s, i) => {
+            if (!playable(streamKind(s), serverOnline) || streamKind(s) === 'external') return;
+            // ordem do addon também conta um pouco (addons já mandam as melhores primeiro)
+            const n = streamScore(s, prefAudio) + (g.transportUrl === lastSrc?.transportUrl ? 12 : 0) - Math.min(i, 10) * 0.3 - gi * 0.5;
+            if (!best || n > best.n) best = { n, stream: s, addonName: g.addonName, transportUrl: g.transportUrl };
+        });
+    });
+    return best ? { ...best, pending } : { pending };
+}
+
+function renderPlay(d, state, libItem) {
+    if (!d.meta || !d.videoId) return '';
+    const best = pickBestStream(d, state);
+    if (!best.stream) {
+        return best.pending
+            ? `<button class="btn play-main" disabled><span class="spinner"></span>${esc(t('play.finding'))}</button>`
+            : `<button class="btn play-main" disabled>${esc(t('play.none'))}</button>`;
+    }
+    const { payload } = playContext(d);
+    const resumeAt = libItem && (d.type === 'movie' || libItem.videoId === d.videoId) && libItem.timeOffset > 30 && libItem.duration - libItem.timeOffset > 60 ? libItem.timeOffset : 0;
+    const label = resumeAt ? t('play.resume', { t: formatTime(resumeAt) }) : t('play.watch');
+    return `<a class="btn play-main" href="${href.player(payload(best.stream, best.addonName, best.transportUrl))}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>${esc(label)}</a>`;
+}
+
 function renderStreams(d, state) {
     if (!d.videoId) {
         return `<h2>${esc(t('streams.title'))}</h2><p class="muted small">${esc(d.meta?.videos?.length ? t('streams.pickEpisode') : t('common.loading'))}</p>`;
@@ -479,18 +593,7 @@ function renderStreams(d, state) {
     // Addon usado da última vez neste título vem primeiro.
     const lastSrc = state.ctx.library[preview.id]?.lastSource;
     const lastUrl = lastSrc?.transportUrl;
-    // Fonte escolhida da última vez neste filme/episódio: aparece no topo, já selecionada (OK = toca nela).
-    let saved = '';
-    if (lastSrc?.stream && (d.type === 'movie' || lastSrc.videoId === d.videoId) && playable(streamKind(lastSrc.stream), serverOnline)) {
-        const s = lastSrc.stream;
-        const payload = { stream: s, preview, videoId: d.videoId, season: video?.season, episode: video?.episode, addonName: lastSrc.addonName, transportUrl: lastUrl, videoTitle: video?.name || video?.title, next };
-        saved = `<div class="stream-group saved-source"><h3>${esc(t('streams.savedTitle'))}</h3>
-            <a class="stream stream-saved" href="${href.player(payload)}">
-                <span class="stream-name">▶ ${esc(s.name || lastSrc.addonName || '')}</span>
-                <span class="stream-desc">${esc(s.title || s.description || '').replace(/\n/g, '<br>')}</span>
-                <span class="kind">${esc(lastSrc.addonName || '')}</span>
-            </a></div>`;
-    }
+    const saved = ''; // a fonte de antes agora é o próprio botão Assistir
     const ordered = lastUrl ? [...d.streams].sort((a, b) => (b.transportUrl === lastUrl) - (a.transportUrl === lastUrl)) : d.streams;
     const groups = ordered.map((g) => {
         let body;
@@ -543,6 +646,13 @@ document.addEventListener('click', (e) => {
     const el = e.target.closest('[data-action]');
     if (!el || el.tagName === 'SELECT') return;
     const action = el.dataset.action;
+    // Só o pôster toca; o nome/ano embaixo (e Ctrl/clique do meio) continuam abrindo os detalhes.
+    if (action === 'quick-play') {
+        if (!e.target.closest('.poster') || e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
+        e.preventDefault();
+        quickPlay(JSON.parse(el.dataset.preview), el);
+        return;
+    }
     if (action === 'toggle-library') store.dispatch({ type: 'ToggleLibrary', preview: JSON.parse(el.dataset.preview) });
     if (action === 'uninstall') {
         const addon = store.getState().ctx.addons.find((a) => a.transportUrl === el.dataset.url);
@@ -551,6 +661,12 @@ document.addEventListener('click', (e) => {
     if (action === 'reset-addons' && confirm(t('addons.confirmReset'))) store.dispatch({ type: 'ResetAddons' });
     if (action === 'dismiss-continue') store.dispatch({ type: 'DismissContinue', id: el.dataset.id });
     if (action === 'resume' && !el.classList.contains('loading')) resumeItem(el.dataset.id, el);
+    if (action === 'toggle-sources') {
+        const detail = el.closest('.detail');
+        const open = detail?.classList.toggle('sources-open');
+        el.textContent = t(open ? 'play.hideSources' : 'play.otherSources');
+        if (open) detail.querySelector('#streams')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
 });
 
 // Imagem que não carregou (capa, logo, miniatura): some e deixa a letra de fundo aparecer.

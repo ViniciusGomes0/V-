@@ -195,7 +195,38 @@ export function mountPlayer(root, payload, store) {
         } else {
             video.src = url;
         }
+        autoStart();
     }
+
+    // ---------- começar sozinho ----------
+    // O atributo autoplay não basta: Edge/Chrome às vezes bloqueiam vídeo com som que começa
+    // sozinho (o vídeo fica parado em 0:00 até apertar Enter). Então mandamos tocar; se o
+    // navegador recusar, começa sem som (sempre permitido) e o som volta no primeiro toque/tecla.
+    let autoStarted = false;
+    function autoStart() {
+        if (destroyed) return;
+        const p = video.play();
+        if (!p || !p.catch) return;
+        p.catch((err) => {
+            if (destroyed || err?.name !== 'NotAllowedError') return; // fonte ainda carregando etc.: o canplay tenta de novo
+            video.muted = true;
+            video.play().then(() => {
+                flash(t('player.mutedAutoplay'), 5000);
+                const unmute = () => {
+                    video.muted = false;
+                    ['keydown', 'pointerdown'].forEach((ev) => document.removeEventListener(ev, unmute, true));
+                };
+                ['keydown', 'pointerdown'].forEach((ev) => document.addEventListener(ev, unmute, true));
+                cleanups.push(unmute);
+            }).catch(() => {});
+        });
+    }
+    // A fonte demorou a ficar pronta: assim que der para tocar, toca (só antes do 1º play).
+    video.addEventListener('canplay', () => {
+        if (autoStarted || everPlayed || !video.paused || destroyed) return;
+        autoStarted = true;
+        autoStart();
+    });
 
     function onFatal(error) {
         const s = store.getState();
@@ -205,7 +236,10 @@ export function mountPlayer(root, payload, store) {
             attach(hlsTranscodeUrl(serverUrl, mediaUrl)).catch(onFatal);
             return;
         }
-        showMessage(`<p>${esc(t('player.failed'))}</p><p class="muted small">${esc(error.message || error)}</p><a class="btn ghost" href="${esc(backHref)}">${esc(t('player.otherStream'))}</a>`);
+        const fail = () => showMessage(`<p>${esc(t('player.failed'))}</p><p class="muted small">${esc(error.message || error)}</p><a class="btn ghost" href="${esc(backHref)}">${esc(t('player.otherStream'))}</a>`);
+        // Antes de mostrar o erro, tenta sozinho a próxima fonte do mesmo addon (a pessoa não precisa escolher).
+        if (!switching && !destroyed) { switchSource('dead', fail); return; }
+        fail();
     }
 
     // ---------- recuperação de travamento ----------
@@ -438,7 +472,7 @@ export function mountPlayer(root, payload, store) {
         if (switching || destroyed) return;
         switching = true;
         stopRace();
-        flash(t('player.slowSwitch', { s: alt.name || addonName || '' }));
+        flash(t(reason === 'dead' && !everPlayed ? 'player.autoSwitch' : 'player.slowSwitch', { s: alt.name || addonName || '' }));
         saveProgress(true);
         const nextPayload = { ...payload, stream: alt, startAt: at > 0 ? at : undefined, tried: [...tried, keyOf(alt)].filter(Boolean) };
         setTimeout(() => { if (!destroyed) location.replace(`#/player?p=${encodePayload(nextPayload)}`); }, 300);
@@ -657,13 +691,13 @@ export function mountPlayer(root, payload, store) {
 
     // (atalhos de teclado ficam em player-controls.js)
 
-    function flash(text) {
+    function flash(text, ms = 1800) {
         playerEl.querySelectorAll('.player-flash').forEach((old) => old.remove());
         const el = document.createElement('div');
         el.className = 'player-flash';
         el.textContent = text;
         playerEl.appendChild(el);
-        setTimeout(() => el.remove(), 1800);
+        setTimeout(() => el.remove(), ms);
     }
 
     // ---------- legendas ----------
