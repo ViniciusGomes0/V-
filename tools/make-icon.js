@@ -109,7 +109,16 @@ function colorAt(x, y, edge = true) {
  * fullBleed: fundo ocupando o quadrado inteiro e desenho reduzido (scale), para
  * ícones "maskable" do Android e o ícone do iPhone: o sistema recorta a forma.
  */
-function render(size, { fullBleed = false, scale = 1 } = {}) {
+/** Fundo liso para o favicon: nas abas (16–32 px) as faixas viram borrão. */
+const plainBackground = (x, y) => mix(mix(DEEP, INDIGO, 0.7), VIOLET, clamp01((x + y) / 2 * 0.85));
+const SMALL_PLUS = [0xf2, 0x52, 0xff]; // magenta forte: o "+" não some no roxo
+
+/**
+ * small: favicon (aba do navegador). Fundo liso e o V+ ampliado ~12% em volta do seu
+ * próprio centro, para ler bem em 16 px.
+ */
+function render(size, { fullBleed = false, scale = 1, small = false } = {}) {
+    if (small) return renderSmall(size);
     const SS = size <= 32 ? 8 : 4;
     const px = Buffer.alloc(size * size * 4);
     for (let y = 0; y < size; y++) {
@@ -135,6 +144,31 @@ function render(size, { fullBleed = false, scale = 1 } = {}) {
                 px[i + 2] = Math.round(b / a);
             }
             px[i + 3] = Math.round((a / n) * 255);
+        }
+    }
+    return px;
+}
+
+function renderSmall(size) {
+    const SS = 8;
+    const ZOOM = 1.12;
+    const px = Buffer.alloc(size * size * 4);
+    for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+            let r = 0, g = 0, b = 0, a = 0;
+            for (let sy = 0; sy < SS; sy++) {
+                for (let sx = 0; sx < SS; sx++) {
+                    const v = (y + (sy + 0.5) / SS) / size;
+                    const u = (x + (sx + 0.5) / SS) / size;
+                    if (!inRoundedRect(u, v)) continue;
+                    const gx = 0.54 + (u - 0.5) / ZOOM, gy = 0.48 + (v - 0.5) / ZOOM;
+                    const c = !inV(gx, gy) && inPlus(gx, gy) ? SMALL_PLUS : glyph(gx, gy) || plainBackground(u, v);
+                    r += c[0]; g += c[1]; b += c[2]; a += 1;
+                }
+            }
+            const i = (y * size + x) * 4;
+            if (a) { px[i] = Math.round(r / a); px[i + 1] = Math.round(g / a); px[i + 2] = Math.round(b / a); }
+            px[i + 3] = Math.round((a / (SS * SS)) * 255);
         }
     }
     return px;
@@ -214,5 +248,8 @@ if (require.main === module) {
     // Celular: Android "maskable" (desenho dentro da zona segura de 80%) e iPhone (o iOS arredonda sozinho).
     fs.writeFileSync(path.join(ROOT, 'public', 'icon-maskable-512.png'), toPng(512, render(512, { fullBleed: true, scale: 0.78 })));
     fs.writeFileSync(path.join(ROOT, 'public', 'apple-touch-icon.png'), toPng(180, render(180, { fullBleed: true, scale: 0.9 })));
-    console.log('• ícones gerados: assets/vplus.ico, public/icon-192/512.png, icon-maskable-512.png, apple-touch-icon.png');
+    // Favicon (aba do navegador): versão simplificada, legível em 16–48 px.
+    fs.writeFileSync(path.join(ROOT, 'public', 'favicon.ico'), toIco([16, 32, 48].map((size) => ({ size, data: toPng(size, render(size, { small: true })) }))));
+    fs.writeFileSync(path.join(ROOT, 'public', 'favicon-32.png'), toPng(32, render(32, { small: true })));
+    console.log('• ícones gerados: assets/vplus.ico, public/icon-192/512.png, icon-maskable-512.png, apple-touch-icon.png, favicon.ico, favicon-32.png');
 }
