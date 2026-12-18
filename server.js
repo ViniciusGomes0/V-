@@ -15,7 +15,7 @@ const path = require('path');
 const os = require('os');
 const { spawn, execFileSync } = require('child_process');
 
-const APP_VERSION = '1.1.3';
+const APP_VERSION = '1.1.4';
 const ADDON_PREFIX = '/addon';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DIST_EXE = path.join(__dirname, 'dist', 'VPlus.exe');
