@@ -194,8 +194,8 @@ public class MainActivity extends Activity {
         showingError = true;
         String html = "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
                 + "<style>body{margin:0;height:100vh;display:grid;place-items:center;background:#0e0c14;color:#ece9f3;"
-                + "font:18px system-ui,sans-serif;text-align:center}b{font-size:44px}b span{color:#7c5cff}"
-                + "button{margin-top:22px;font:inherit;padding:12px 28px;border-radius:10px;border:0;background:#7c5cff;color:#fff}"
+                + "font:18px system-ui,sans-serif;text-align:center}b{font-size:44px}b span{color:#d43cff}"
+                + "button{margin-top:22px;font:inherit;padding:12px 28px;border-radius:10px;border:0;background:#7a16ff;color:#fff}"
                 + "button:focus{outline:3px solid #fff;outline-offset:3px}</style></head><body><div>"
                 + "<b>V<span>+</span></b><p>Sem conexão com a internet.</p>"
                 + "<button id='r' autofocus onclick=\"location.href='" + home + "'\">Tentar de novo</button>"
@@ -213,9 +213,9 @@ public class MainActivity extends Activity {
         showingError = true;
         String html = "<!DOCTYPE html><html><head><meta name='viewport' content='width=960'>"
                 + "<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0e0c14;color:#ece9f3;"
-                + "font:22px system-ui,sans-serif;text-align:center}div{max-width:760px;padding:30px}b{font-size:52px}b span{color:#7c5cff}"
+                + "font:22px system-ui,sans-serif;text-align:center}div{max-width:760px;padding:30px}b{font-size:52px}b span{color:#d43cff}"
                 + "p{line-height:1.5}.m{color:#9a93ab;font-size:18px}a{display:inline-block;margin:14px 8px 0;font:inherit;padding:14px 30px;"
-                + "border-radius:10px;background:#7c5cff;color:#fff;text-decoration:none}a.g{background:#221e2d}"
+                + "border-radius:10px;background:#7a16ff;color:#fff;text-decoration:none}a.g{background:#221e2d}"
                 + "a:focus{outline:4px solid #fff;outline-offset:3px}</style></head><body><div>"
                 + "<b>V<span>+</span></b>"
                 + "<p>Esta TV precisa atualizar o <strong>Android System WebView</strong> para o V+ funcionar.</p>"

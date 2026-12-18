@@ -12,25 +12,45 @@ const zlib = require('zlib');
 const ROOT = path.join(__dirname, '..');
 
 // ---------- desenho (coordenadas normalizadas 0..1) ----------
-const BG_TOP = [0x8f, 0x72, 0xff];
-const BG_BOTTOM = [0x5a, 0x3c, 0xe0];
-const V_COLOR = [0xff, 0xff, 0xff];
-const PLUS_COLOR = [0xff, 0xd1, 0x66];
+// Logo 2026: quadrado roxo com duas faixas diagonais (uma escura no meio, roxo vivo embaixo),
+// V branco-lilás com sombra roxa e o "+" em magenta → violeta no canto de cima.
+const mix = (a, b, t) => a.map((c, i) => c + (b[i] - c) * t);
+const clamp01 = (t) => Math.max(0, Math.min(1, t));
+const smooth = (e0, e1, x) => { const t = clamp01((x - e0) / (e1 - e0)); return t * t * (3 - 2 * t); };
 
+const DEEP = [0x0c, 0x03, 0x26];        // faixa escura do meio
+const INDIGO = [0x28, 0x08, 0x96];      // roxo do alto, à esquerda
+const VIOLET = [0x6e, 0x14, 0xff];      // roxo do alto, à direita
+const BRIGHT = [0x7a, 0x16, 0xff];      // faixa de baixo
+const GLOW = [0xc0, 0x3c, 0xff];        // brilho nas bordas das faixas e na moldura
+const V_TOP = [0xff, 0xff, 0xff];
+const V_BOTTOM = [0xc9, 0xb4, 0xff];
+const V_SHADOW = [0x6a, 0x1c, 0xf0];
+const PLUS_TOP = [0xe4, 0x3c, 0xff];
+const PLUS_BOTTOM = [0x86, 0x26, 0xff];
+// Cores "chapadas" para quem só precisa de uma cor (ex.: textos do app).
+const BG_TOP = INDIGO;
+const BG_BOTTOM = BRIGHT;
+const V_COLOR = V_TOP;
+const PLUS_COLOR = PLUS_TOP;
+
+const V_TOP_Y = 0.235;
 const V_STROKES = [
-    [[0.17, 0.29], [0.39, 0.75]],
-    [[0.61, 0.29], [0.39, 0.75]]
+    [[0.205, V_TOP_Y], [0.44, 0.70]],
+    [[0.675, V_TOP_Y], [0.44, 0.70]]
 ];
-const V_HALF_WIDTH = 0.068;
-const PLUS = { cx: 0.80, cy: 0.33, arm: 0.095, half: 0.04 };
-const CORNER = 0.22;
+const V_HALF_WIDTH = 0.085;
+const PLUS = { cx: 0.845, cy: 0.325, arm: 0.115, half: 0.046, round: 0.02 };
+const CORNER = 0.21;
 
-function inRoundedRect(x, y) {
+/** Distância (com sinal) até a borda do quadrado arredondado: < 0 dentro. */
+function roundedRectSd(x, y) {
     const r = CORNER;
-    const dx = Math.max(r - x, 0, x - (1 - r));
-    const dy = Math.max(r - y, 0, y - (1 - r));
-    return dx * dx + dy * dy <= r * r;
+    const qx = Math.abs(x - 0.5) - (0.5 - r);
+    const qy = Math.abs(y - 0.5) - (0.5 - r);
+    return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
 }
+const inRoundedRect = (x, y) => roundedRectSd(x, y) <= 0;
 
 function distToSegment(px, py, [ax, ay], [bx, by]) {
     const vx = bx - ax, vy = by - ay;
@@ -38,15 +58,50 @@ function distToSegment(px, py, [ax, ay], [bx, by]) {
     return Math.hypot(px - (ax + t * vx), py - (ay + t * vy));
 }
 
-function inV(x, y) {
-    return V_STROKES.some(([a, b]) => distToSegment(x, y, a, b) <= V_HALF_WIDTH);
+// V com o topo reto (as duas hastes cortadas na mesma altura) e a ponta de baixo arredondada.
+function inV(x, y, grow = 0) {
+    if (y < V_TOP_Y - grow) return false;
+    return V_STROKES.some(([a, b]) => distToSegment(x, y, a, b) <= V_HALF_WIDTH + grow);
 }
 
 function inPlus(x, y) {
-    const { cx, cy, arm, half } = PLUS;
-    const h = Math.abs(x - cx) <= arm && Math.abs(y - cy) <= half;
-    const v = Math.abs(y - cy) <= arm && Math.abs(x - cx) <= half;
-    return h || v;
+    const { cx, cy, arm, half, round } = PLUS;
+    const box = (hx, hy) => {
+        const qx = Math.abs(x - cx) - (hx - round);
+        const qy = Math.abs(y - cy) - (hy - round);
+        return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - round <= 0;
+    };
+    return box(arm, half) || box(half, arm);
+}
+
+/** Fundo com as faixas diagonais (vale também fora do quadrado: banner da TV). */
+function background(x, y) {
+    const upper = 0.58 - 0.78 * x + 0.2 * x * x;   // começo da faixa escura
+    const lower = 1.30 - 0.95 * x + 0.15 * x * x;  // começo da faixa roxa de baixo
+    const top = mix(INDIGO, VIOLET, clamp01(x * 0.9 + (0.4 - y) * 0.6));
+    const band = mix(DEEP, mix(DEEP, INDIGO, 0.35), smooth(0.25, 0, Math.abs(y - (upper + lower) / 2)));
+    const bottom = mix(BRIGHT, VIOLET, clamp01((y - lower) * 2));
+    let c = mix(top, band, smooth(upper - 0.03, upper + 0.05, y));
+    c = mix(c, bottom, smooth(lower - 0.02, lower + 0.03, y));
+    // brilho fino nas duas bordas das faixas
+    const glow = Math.max(Math.exp(-(((y - upper) / 0.018) ** 2)) * 0.35, Math.exp(-(((y - lower) / 0.02) ** 2)) * 0.55);
+    return mix(c, GLOW, glow);
+}
+
+/** Cor do V ou do "+" naquele ponto, ou null (fundo). */
+function glyph(x, y) {
+    if (inV(x, y)) return mix(V_TOP, V_BOTTOM, smooth(V_TOP_Y, 0.79, y));
+    if (inV(x - 0.012, y - 0.018, 0.006)) return V_SHADOW; // sombra/borda roxa do V
+    if (inPlus(x, y)) return mix(PLUS_TOP, PLUS_BOTTOM, smooth(PLUS.cy - PLUS.arm, PLUS.cy + PLUS.arm, y));
+    return null;
+}
+
+function colorAt(x, y, edge = true) {
+    const c = glyph(x, y) || background(x, y);
+    if (!edge) return c;
+    // Moldura: um fio de brilho na borda do quadrado.
+    const d = -roundedRectSd(x, y);
+    return mix(c, GLOW, Math.exp(-((d / 0.012) ** 2)) * 0.6);
 }
 
 /**
@@ -68,10 +123,7 @@ function render(size, { fullBleed = false, scale = 1 } = {}) {
                     const du = 0.5 + (u0 - 0.5) / scale;
                     const dv = 0.5 + (v - 0.5) / scale;
                     if (!fullBleed && !inRoundedRect(u0, v)) continue;
-                    let c;
-                    if (inV(du, dv)) c = V_COLOR;
-                    else if (inPlus(du, dv)) c = PLUS_COLOR;
-                    else c = BG_TOP.map((t, i) => t + (BG_BOTTOM[i] - t) * v);
+                    const c = fullBleed ? (glyph(du, dv) || background(u0, v)) : colorAt(du, dv);
                     r += c[0]; g += c[1]; b += c[2]; a += 1;
                 }
             }
@@ -149,7 +201,7 @@ function toIco(pngs) {
 }
 
 // O desenho também é usado por tools/build-tv.js (ícone e banner do app de TV).
-module.exports = { render, toPng, inV, inPlus, BG_TOP, BG_BOTTOM, V_COLOR, PLUS_COLOR };
+module.exports = { render, toPng, inV, inPlus, glyph, background, colorAt, BG_TOP, BG_BOTTOM, V_COLOR, PLUS_COLOR };
 
 if (require.main === module) {
     const icoSizes = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];

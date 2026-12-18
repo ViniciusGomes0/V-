@@ -18,7 +18,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
-const { render, toPng, inV, inPlus, BG_TOP, BG_BOTTOM, V_COLOR, PLUS_COLOR } = require('./make-icon.js');
+const { render, toPng, glyph, background } = require('./make-icon.js');
 
 const ROOT = path.join(__dirname, '..');
 const SRC = path.join(ROOT, 'tv-app');
@@ -84,13 +84,13 @@ for (const [density, size] of Object.entries(ICON_SIZES)) {
 fs.mkdirSync(w('res', 'drawable-xhdpi'), { recursive: true });
 fs.writeFileSync(w('res', 'drawable-xhdpi', 'banner.png'), toPng(320, banner(320, 180), 180));
 
-/** Banner da tela inicial da TV (320×180): fundo roxo do V+ com o "V+" no meio. */
+/** Banner da tela inicial da TV (320×180): as faixas roxas do logo de ponta a ponta e o "V+" no meio. */
 function banner(width, height) {
     const SS = 4;
     const px = Buffer.alloc(width * height * 4);
-    const glyph = height * 1.05;           // o desenho do ícone é um quadrado; usa a altura toda
-    const ox = (width - glyph) / 2;
-    const oy = (height - glyph) / 2;
+    const side = height * 1.05;            // o desenho do ícone é um quadrado; usa a altura toda
+    const ox = (width - side) / 2;
+    const oy = (height - side) / 2;
     for (let y = 0; y < height; y++) {
         for (let x = 0; x < width; x++) {
             let r = 0, g = 0, b = 0;
@@ -98,10 +98,9 @@ function banner(width, height) {
                 for (let sx = 0; sx < SS; sx++) {
                     const fx = x + (sx + 0.5) / SS;
                     const fy = y + (sy + 0.5) / SS;
-                    const u = (fx - ox) / glyph;
-                    const v = (fy - oy) / glyph;
-                    const t = fy / height;
-                    const c = inV(u, v) ? V_COLOR : inPlus(u, v) ? PLUS_COLOR : BG_TOP.map((c0, i) => c0 + (BG_BOTTOM[i] - c0) * t);
+                    const u = (fx - ox) / side;
+                    const v = (fy - oy) / side;
+                    const c = glyph(u, v) || background(fx / width, fy / height);
                     r += c[0]; g += c[1]; b += c[2];
                 }
             }
