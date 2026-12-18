@@ -220,7 +220,10 @@ function userRows(u) {
         h('td', { class: 'name' }, u.label),
         h('td', { class: 'hint' }, `VP-····-····-····-${u.code_hint}`),
         h('td', null, h('span', { class: `badge ${cls}` }, text)),
-        h('td', { class: 'num' }, `${u.devices} / ${u.max_devices}`),
+        h('td', { class: 'num' }, h('div', { class: 'stepper' },
+            h('button', { class: 'step', type: 'button', title: 'Diminuir limite de aparelhos', disabled: u.max_devices <= 1, onclick: () => setMax(u, u.max_devices - 1) }, '−'),
+            h('span', null, `${u.devices} / ${u.max_devices}`),
+            h('button', { class: 'step', type: 'button', title: 'Aumentar limite de aparelhos', disabled: u.max_devices >= 20, onclick: () => setMax(u, u.max_devices + 1) }, '+'))),
         h('td', { class: 'num' }, ago(u.last_seen_at || u.last_login_at)),
         h('td', { class: 'num' }, u.expires_at ? dateFmt.format(new Date(u.expires_at)) : '—'),
         h('td', null, h('div', { class: 'actions' },
@@ -249,6 +252,12 @@ function userRows(u) {
 }
 
 const btn = (text, onclick, cls) => h('button', { class: `adm-btn ${cls || ''}`, type: 'button', onclick }, text);
+
+// Muda o limite de aparelhos. Baixar abaixo dos conectados não derruba ninguém: só impede novas entradas.
+async function setMax(u, max) {
+    if (max < u.devices && !confirm(`"${u.label}" tem ${u.devices} aparelho(s) conectado(s). Com limite ${max}, ninguém sai agora, mas novos aparelhos não entram até liberar vaga. Continuar?`)) return;
+    if (await act('POST', `users/${u.id}/update`, { maxDevices: max })) { toast(`Limite: ${max} aparelho(s)`); refresh(); }
+}
 
 async function edit(u) {
     const label = prompt('Nome do acesso:', u.label);

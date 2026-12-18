@@ -65,6 +65,13 @@ table.users .name { font-weight: 600; }
 table.users .hint { font: 13px ui-monospace, Consolas, monospace; color: var(--muted); }
 table.users .actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 table.users td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+table.users .stepper { display: inline-flex; align-items: center; gap: 8px; }
+table.users .stepper .step {
+    width: 24px; height: 24px; padding: 0; line-height: 1; font-size: 15px;
+    border-radius: 6px; border: 1px solid var(--line, #2a2635); background: transparent; color: inherit; cursor: pointer;
+}
+table.users .stepper .step:hover:not(:disabled) { border-color: var(--accent); }
+table.users .stepper .step:disabled { opacity: .3; cursor: default; }
 .empty { padding: 28px; text-align: center; color: var(--muted); }
 
 .badge { display: inline-block; padding: 2px 9px; border-radius: 99px; font-size: 12px; font-weight: 600; white-space: nowrap; }
