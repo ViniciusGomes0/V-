@@ -199,6 +199,7 @@ function handleRequest(req, res) {
                 webVersion: activeWeb ? activeWeb.commit.slice(0, 7) : 'embutida',
                 dlna: process.platform === 'win32', // envio para TV disponível neste servidor
                 desktop: IS_DESKTOP,
+                ...(IS_DESKTOP ? { deviceId: getDesktopDeviceId() } : {}),
                 installerUrl: localInstaller || base.installerUrl || ''
             });
         }
@@ -259,6 +260,25 @@ const RUNNING_INSTALLED = path.resolve(process.execPath).toLowerCase() === path.
 
 let appServer = null;
 let appWindow = null;
+
+// ID fixo deste PC para o login por código. A página guarda o dela no localStorage, que é
+// por endereço (porta): se o app abrir em outra porta, ela perderia o ID e o servidor de
+// login contaria um aparelho novo a cada abertura. Guardado aqui, sobrevive à troca de porta.
+let desktopDeviceId = null;
+function getDesktopDeviceId() {
+    if (desktopDeviceId) return desktopDeviceId;
+    const file = path.join(INSTALL_DIR, 'device-id');
+    try {
+        const saved = fs.readFileSync(file, 'utf8').trim();
+        if (/^[A-Za-z0-9_-]{16,64}$/.test(saved)) return (desktopDeviceId = saved);
+    } catch { /* ainda não existe */ }
+    const id = require('crypto').randomBytes(18).toString('base64url');
+    try {
+        fs.mkdirSync(INSTALL_DIR, { recursive: true });
+        fs.writeFileSync(file, id);
+    } catch { /* sem disco: vale só nesta execução */ }
+    return (desktopDeviceId = id);
+}
 
 function log(...args) {
     const line = `[${new Date().toISOString()}] ${args.join(' ')}\n`;
@@ -1096,12 +1116,16 @@ async function runDesktop() {
     }
 
     appServer = createServer();
+    // Porta ocupada por outro programa: tenta portas fixas antes de uma aleatória, para o
+    // endereço (e com ele o login salvo no localStorage) se repetir entre aberturas.
     let port;
-    try {
-        port = await listen(appServer, PORT);
-    } catch {
-        appServer = createServer();
-        port = await listen(appServer, 0); // porta ocupada por outro programa
+    for (const p of [PORT, PORT + 10, PORT + 20, PORT + 30, 0]) {
+        try {
+            port = await listen(appServer, p);
+            break;
+        } catch {
+            appServer = createServer();
+        }
     }
     log('servidor em', port, '| site:', activeWeb ? activeWeb.commit.slice(0, 7) : 'embutido', '| app:', APP_VERSION);
 

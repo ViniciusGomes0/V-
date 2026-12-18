@@ -90,12 +90,14 @@ const tr = (k) => (TEXT[lang] || TEXT['pt-BR'])[k] || TEXT['pt-BR'][k];
 // ---------------------------------------------------------------------------
 let apiBase = '';
 let desktop = false;
+let fixedDeviceId = ''; // app de Windows: ID guardado no PC, que não muda se a porta mudar
 
 async function detectBase() {
     try {
         const info = await (await fetch('/app-info.json', { cache: 'no-store' })).json();
         desktop = Boolean(info.desktop);
         apiBase = desktop ? (info.apiBase || REMOTE_API) : '';
+        if (desktop && /^[A-Za-z0-9_-]{16,64}$/.test(info.deviceId || '')) fixedDeviceId = info.deviceId;
     } catch {
         apiBase = '';
     }
@@ -125,6 +127,7 @@ async function ping(token) {
 }
 
 function deviceId() {
+    if (fixedDeviceId) return fixedDeviceId;
     let id = localStorage.getItem(KEY.device);
     if (!id || !/^[A-Za-z0-9_-]{16,64}$/.test(id)) {
         const bytes = crypto.getRandomValues(new Uint8Array(18));
