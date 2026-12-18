@@ -302,6 +302,26 @@ export function setupControls({ player, video, flash, onBack }) {
         if (k === 'MediaFastForward' || k === 'MediaTrackNext') { skip(SKIP_S * 3); wake(); return true; }
         if (k === 'MediaRewind' || k === 'MediaTrackPrevious') { skip(-SKIP_S * 3); wake(); return true; }
         if (k === 'MediaStop') { onBack(); return true; }
+        if (k === 'ChannelUp' || k === 'PageUp') { skip(SKIP_S * 6); wake(); return true; }
+        if (k === 'ChannelDown' || k === 'PageDown') { skip(-SKIP_S * 6); wake(); return true; }
+        // Números do controle: 0 = início, 1…9 = 10%…90% do vídeo.
+        if (/^[0-9]$/.test(k) && !focused) {
+            if (isFinite(video.duration)) {
+                video.currentTime = Math.min(video.duration - 0.5, video.duration * Number(k) / 10);
+                flash(`${Number(k) * 10}%`);
+            }
+            wake();
+            return true;
+        }
+        // Info / Menu / Guia: mostra a barra com o foco no tempo.
+        if (k === 'Info' || k === 'ContextMenu' || k === 'Guide') { wake(); seek.focus({ preventScroll: true }); return true; }
+        // Legenda (CC): abre a escolha de legenda, se o vídeo tiver.
+        if (k === 'Subtitle') {
+            const subs = player.querySelector('.subs-picker:not([hidden]) select');
+            wake();
+            if (subs) { subs.focus({ preventScroll: true }); try { subs.showPicker?.(); } catch { /* antigo */ } }
+            return true;
+        }
         if (k === 'Escape' || k === 'GoBack' || k === 'BrowserBack' || k === 'Backspace') {
             if (!idle && !video.paused && !video.ended && video.currentSrc) { hideNow(); return true; }
             onBack();

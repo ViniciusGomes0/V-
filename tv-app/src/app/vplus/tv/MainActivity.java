@@ -10,6 +10,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.os.SystemClock;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
@@ -224,6 +225,65 @@ public class MainActivity extends Activity {
                 + "<a class='g' href='" + home + "'>Tentar mesmo assim</a>"
                 + "</div><script>document.getElementById('u').focus()</script></body></html>";
         web.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
+    }
+
+    // ---------- controle remoto ----------
+    // Camada de teclas (como nos apps de TV grandes): cada TV box/controle manda códigos
+    // diferentes, e o WebView antigo (BTV: Chrome 83) não entrega ao site as teclas de mídia,
+    // canal, menu etc. Aqui elas viram um nome padrão e vão para window.vplusKey(nome, repetida).
+    // Setas, OK, números e Voltar seguem o caminho normal (o WebView já os entrega bem).
+    private static String remoteKey(int code) {
+        switch (code) {
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+            case KeyEvent.KEYCODE_HEADSETHOOK: return "MediaPlayPause";
+            case KeyEvent.KEYCODE_MEDIA_PLAY: return "MediaPlay";
+            case KeyEvent.KEYCODE_MEDIA_PAUSE: return "MediaPause";
+            case KeyEvent.KEYCODE_MEDIA_STOP: return "MediaStop";
+            case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD: return "MediaFastForward";
+            case KeyEvent.KEYCODE_MEDIA_REWIND: return "MediaRewind";
+            case KeyEvent.KEYCODE_MEDIA_NEXT: return "MediaTrackNext";
+            case KeyEvent.KEYCODE_MEDIA_PREVIOUS: return "MediaTrackPrevious";
+            case KeyEvent.KEYCODE_CHANNEL_UP: return "ChannelUp";
+            case KeyEvent.KEYCODE_CHANNEL_DOWN: return "ChannelDown";
+            case KeyEvent.KEYCODE_PAGE_UP: return "PageUp";
+            case KeyEvent.KEYCODE_PAGE_DOWN: return "PageDown";
+            case KeyEvent.KEYCODE_MENU: return "ContextMenu";
+            case KeyEvent.KEYCODE_INFO: return "Info";
+            case KeyEvent.KEYCODE_GUIDE: return "Guide";
+            case KeyEvent.KEYCODE_CAPTIONS: return "Subtitle";
+            case KeyEvent.KEYCODE_SEARCH: return "BrowserSearch";
+            default: return null;
+        }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        int code = e.getKeyCode();
+        // Depois de um aviso nativo/Toast o WebView às vezes perde o foco e as setas "somem".
+        if (web != null && !web.hasFocus() && !isVolume(code)) web.requestFocus();
+        if (web == null || showingError) return super.dispatchKeyEvent(e);
+
+        // Controle tipo gamepad / air mouse: A = OK, B = Voltar.
+        if (code == KeyEvent.KEYCODE_BUTTON_A || code == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+            return super.dispatchKeyEvent(new KeyEvent(e.getDownTime(), e.getEventTime(), e.getAction(),
+                    KeyEvent.KEYCODE_DPAD_CENTER, e.getRepeatCount(), e.getMetaState(), e.getDeviceId(),
+                    e.getScanCode(), e.getFlags(), e.getSource()));
+        }
+        if (code == KeyEvent.KEYCODE_BUTTON_B) {
+            if (e.getAction() == KeyEvent.ACTION_UP && !e.isCanceled()) onBackPressed();
+            return true;
+        }
+
+        String key = remoteKey(code);
+        if (key == null) return super.dispatchKeyEvent(e);
+        if (e.getAction() == KeyEvent.ACTION_DOWN) {
+            web.evaluateJavascript("window.vplusKey&&window.vplusKey('" + key + "'," + (e.getRepeatCount() > 0) + ")", null);
+        }
+        return true; // a tecla é do V+ (não vai para o sistema nem rola a página sozinha)
+    }
+
+    private static boolean isVolume(int code) {
+        return code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN || code == KeyEvent.KEYCODE_VOLUME_MUTE;
     }
 
     // ---------- botão Voltar ----------

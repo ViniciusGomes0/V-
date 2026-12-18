@@ -303,6 +303,10 @@ function setup() {
     function remember(el) {
         lastFocused = el;
         lastRect = boxOf(el).getBoundingClientRect();
+        // Última capa de cada fileira (veja preferRemembered).
+        const rk = rowKeyOf(el);
+        const k = rk && keyOf(el);
+        if (k) rowMemory.set(rk, k);
     }
 
     const rectOf = (el) => {
@@ -349,20 +353,65 @@ function setup() {
         return first;
     }
 
+    // ---------- memória de navegação (ideias de apps de TV de código aberto) ----------
+    // • Voltar pelo mesmo caminho (js-spatial-navigation, "rememberSource"): andou numa direção e
+    //   apertou a contrária logo em seguida → volta exatamente para onde estava, sem zigue-zague.
+    // • Cada fileira lembra a última capa (Norigin "lastFocusedChild" / "enterTo: last-focused",
+    //   como a Netflix): ao subir/descer para uma fileira, o foco volta para a capa em que se estava
+    //   nela, não para a capa que por acaso ficou mais perto na tela.
+    const OPPOSITE = { up: 'down', down: 'up', left: 'right', right: 'left' };
+    let lastMove = null;               // { from, to, dir }
+    const rowMemory = new Map();       // data-key da fileira → chave da última capa focada nela
+    const rowKeyOf = (el) => {
+        const k = el?.closest?.('.row-scroll') && el.closest('[data-key]')?.dataset.key;
+        return k ? `${routeName(location.hash)}|${k}` : null; // cada tela tem a sua memória
+    };
+
+    function inViewX(el) {
+        // Pelo menos metade da capa à vista (o foco rola a fileira para mostrar o resto).
+        const r = boxOf(el).getBoundingClientRect();
+        const seen = Math.min(r.right, window.innerWidth) - Math.max(r.left, 0);
+        return seen >= (r.right - r.left) / 2;
+    }
+
+    // Destino na vertical: se ele cai numa outra fileira que já foi visitada, usa a capa lembrada
+    // (quando ela ainda está à vista; se a fileira rolou e ela saiu da tela, fica o mais próximo).
+    function preferRemembered(el, act) {
+        const rk = rowKeyOf(el);
+        if (!rk || rk === rowKeyOf(act) || !rowMemory.has(rk)) return el;
+        const row = el.closest('.row-scroll');
+        for (const c of row.querySelectorAll(rowMemory.get(rk))) {
+            if (usable(c) && inViewX(c)) return c;
+        }
+        return el;
+    }
+
+    function go(act, el, dir, opts) {
+        focusEl(el, opts);
+        lastMove = { from: act, to: el, dir };
+    }
+
     function move(dir) {
         const act = document.activeElement;
         const root = scope();
         if (!act || act === document.body || !root.contains(act) || !usable(act)) {
             const el = (lastRect && best(lastRect, dir, all(root))) || (root === document.body ? firstIn(view) : null) || firstIn(root);
             if (el) focusEl(el);
+            lastMove = null;
             return !!el;
+        }
+        // Mesmo caminho de volta.
+        const back = lastMove;
+        if (back && back.to === act && OPPOSITE[back.dir] === dir && back.from.isConnected && root.contains(back.from) && usable(back.from)) {
+            go(act, back.from, dir, { center: !(dir === 'left' || dir === 'right') || !act.closest('.row-scroll') });
+            return true;
         }
         const from = rectOf(act);
         // Dentro de uma fileira de capas, esquerda/direita não pula para outra fileira.
         const row = act.closest('.row-scroll');
         if (row && (dir === 'left' || dir === 'right')) {
             const el = best(from, dir, all(row), act);
-            if (el) focusEl(el, { center: false });
+            if (el) go(act, el, dir, { center: false });
             return true;
         }
         const list = all(root);
@@ -370,10 +419,11 @@ function setup() {
         if (dir === 'up' && !act.closest('.topbar')) {
             const content = [...list].filter((el) => !el.closest('.topbar'));
             const el = best(from, dir, content, act);
-            if (el) { focusEl(el); return true; }
+            if (el) { go(act, preferRemembered(el, act), dir); return true; }
         }
-        const el = best(from, dir, list, act);
-        if (el) focusEl(el);
+        let el = best(from, dir, list, act);
+        if (el && (dir === 'up' || dir === 'down')) el = preferRemembered(el, act);
+        if (el) go(act, el, dir);
         return !!el;
     }
 
@@ -483,6 +533,54 @@ function setup() {
     };
 
     // ---------- teclas ----------
+    // Controle que manda a tecla sem nome (e.key vazio/"Unidentified", comum em TV box e WebView
+    // antigo): descobre pelo número (keyCode), como o Jellyfin faz, e reenvia com o nome certo.
+    // Roda antes de todo mundo (captura na window), então o player e esta tela só veem nomes padrão.
+    const KEY_CODES = {
+        8: 'Backspace', 13: 'Enter', 19: 'MediaPause', 27: 'Escape', 32: ' ', 33: 'PageUp', 34: 'PageDown',
+        37: 'ArrowLeft', 38: 'ArrowUp', 39: 'ArrowRight', 40: 'ArrowDown', 93: 'ContextMenu',
+        166: 'BrowserBack', 170: 'BrowserSearch', 176: 'MediaTrackNext', 177: 'MediaTrackPrevious', 178: 'MediaStop', 179: 'MediaPlayPause',
+        227: 'MediaFastForward', 228: 'MediaRewind',
+        412: 'MediaRewind', 413: 'MediaStop', 415: 'MediaPlay', 417: 'MediaFastForward', 427: 'ChannelUp', 428: 'ChannelDown',
+        457: 'Info', 460: 'Subtitle', 461: 'GoBack', 10009: 'GoBack', 10232: 'MediaTrackPrevious', 10233: 'MediaTrackNext', 10252: 'MediaPlayPause'
+    };
+    for (let d = 0; d <= 9; d++) { KEY_CODES[48 + d] = String(d); KEY_CODES[96 + d] = String(d); }
+    const normalizeKey = (e) => {
+        if (e.key && e.key !== 'Unidentified') return; // a cópia reenviada já tem nome: não entra em loop
+        const key = KEY_CODES[e.keyCode];
+        if (!key) return;
+        e.stopImmediatePropagation();
+        e.preventDefault();
+        const copy = new KeyboardEvent(e.type, { key, repeat: e.repeat, bubbles: true, cancelable: true });
+        e.target.dispatchEvent(copy);
+        // Tecla sintética não "aperta" botão/link sozinha: o OK faz isso aqui.
+        if (e.type === 'keydown' && key === 'Enter' && !copy.defaultPrevented && e.target.matches?.('a[href], button, summary')) e.target.click();
+    };
+    window.addEventListener('keydown', normalizeKey, true);
+    window.addEventListener('keyup', normalizeKey, true);
+
+    // Teclas que o APK (1.0.6+) recebe do controle e o WebView não entrega (mídia, canal, menu…):
+    // viram um keydown normal no item com foco, então o player e esta tela tratam igual a qualquer tecla.
+    window.vplusKey = function vplusKey(key, repeat) {
+        const target = document.activeElement && document.activeElement !== document.body ? document.activeElement : document.body;
+        target.dispatchEvent(new KeyboardEvent('keydown', { key, repeat: !!repeat, bubbles: true, cancelable: true }));
+    };
+
+    // Segurar a seta: a TV box manda ~20 repetições por segundo e, se cada uma andar, as que
+    // ficam na fila fazem o foco "continuar correndo" depois de soltar. Repetição só anda quando a
+    // anterior já foi desenhada e no máximo a cada REPEAT_MS (rápido o bastante para varrer a fileira).
+    const REPEAT_MS = 110;
+    let gateUntil = 0;
+    let drawing = false;
+    function repeatBlocked(e) {
+        const now = Date.now();
+        if (e.repeat && (drawing || now < gateUntil)) return true;
+        gateUntil = now + REPEAT_MS;
+        drawing = true;
+        requestAnimationFrame(() => { drawing = false; });
+        return false;
+    }
+
     let editOnRelease = null;
     window.addEventListener('keyup', (e) => {
         if ((e.key === 'Enter' || e.key === 'Select') && editOnRelease) {
@@ -498,7 +596,24 @@ function setup() {
         const dir = DIRS[e.key];
         if (dir) {
             if (editing && act === editing && (dir === 'left' || dir === 'right')) return; // mexe o cursor do texto
+            if (repeatBlocked(e)) { e.preventDefault(); return; }
             if (move(dir) || act?.tagName === 'SELECT' || act?.type === 'range') e.preventDefault();
+            return;
+        }
+        // Canal +/− e Page Up/Down: pula várias fileiras de uma vez (fora do player).
+        const page = { ChannelUp: 'up', PageUp: 'up', ChannelDown: 'down', PageDown: 'down' }[e.key];
+        if (page) {
+            e.preventDefault();
+            if (repeatBlocked(e)) return;
+            for (let i = 0; i < 3 && move(page); i++) { /* anda até 3 vezes */ }
+            return;
+        }
+        // Botão de busca (lupa / microfone) do controle: vai direto para o teclado da busca.
+        if (e.key === 'BrowserSearch') {
+            e.preventDefault();
+            if (scope() !== document.body) return;
+            const input = document.getElementById('search-input');
+            if (input && usable(input)) { focusEl(input); startEditing(input); }
             return;
         }
         if (e.key === 'Enter' || e.key === 'Select') {
