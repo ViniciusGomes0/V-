@@ -174,11 +174,18 @@ export function mountPlayer(root, payload, store) {
     subsSelect = playerEl.querySelector('#subs');
     cleanups.push(setupControls({ player: playerEl, video, flash, onBack: () => { location.hash = backHref; } }));
     // App do Windows: enviar para smart TV por DLNA (o servidor local converte o vídeo).
-    cleanups.push(setupTvCast({
+    // payload.castTo: veio de uma troca automática de fonte enquanto a TV tocava; a nova
+    // fonte vai direto para a TV, sem tocar na janela.
+    const tvCast = setupTvCast({
         player: playerEl, video, getUrl: () => mediaUrl, title: displayName(preview.id, preview.name), flash,
         onCast: () => hls?.stopLoad(),
-        onCastEnd: () => hls?.startLoad(video.currentTime)
-    }));
+        onCastEnd: () => {
+            if (hls) hls.startLoad(video.currentTime);
+            else if (payload.castTo && mediaUrl && !video.src) startHere(payload.startAt || 0); // TV parada: assiste aqui
+        },
+        onSlow: (deviceId, at) => switchForTv(deviceId, at)
+    });
+    cleanups.push(tvCast.destroy);
     let hls = null;
     let triedTranscode = false;
     let mediaUrl = null;
@@ -548,6 +555,7 @@ export function mountPlayer(root, payload, store) {
 
     const slowCheck = setInterval(() => {
         if (destroyed || switching || converting || !mediaUrl) return;
+        if (payload.castTo && !video.src && !hls) return; // fonte só na TV: nada tocando aqui para julgar
         const ready = video.readyState >= 3;
         if (!everPlayed) {
             if (ready || video.paused && video.currentTime > 0) { stopRace(); return; }
@@ -571,9 +579,25 @@ export function mountPlayer(root, payload, store) {
         switching = true;
         stopRace();
         flash(t(reason === 'nopic' ? 'player.noPictureSwitch' : reason === 'dead' && !everPlayed ? 'player.autoSwitch' : 'player.slowSwitch', { s: alt.name || addonName || '' }));
+        const castTo = reason === 'tvslow' ? payload.castTo : undefined; // só a troca da TV continua na TV
         if (reason !== 'nopic') saveProgress(true); // não grava a fonte sem imagem como "última usada"
-        const nextPayload = { ...payload, stream: alt, startAt: at > 0 ? at : undefined, tried: [...tried, keyOf(alt)].filter(Boolean) };
+        const nextPayload = { ...payload, stream: alt, startAt: at > 0 ? at : undefined, tried: [...tried, keyOf(alt)].filter(Boolean), castTo };
         setTimeout(() => { if (!destroyed) location.replace(`#/player?p=${encodePayload(nextPayload)}`); }, 300);
+    }
+
+    // TV: a fonte não acompanha o filme. Outra do mesmo addon, preferindo o que a TV toca sem
+    // converter e baixa mais leve: 1080p/720p em H.264/x264 antes de 4K e HEVC/x265.
+    async function switchForTv(deviceId, at) {
+        if (switching || destroyed || !deviceId) return false;
+        const alts = await freshAlts().catch(() => []);
+        if (destroyed) return false;
+        const audio = AUDIO(stream);
+        const tvScore = (s) => (AUDIO(s) !== audio ? 100 : 0) + (isHeavy(s) ? 10 : 0) + (QUALITY_RANK(s) >= 4 ? 5 : 0) + (QUALITY_RANK(s) < 2 ? 3 : 0);
+        const alt = alts.map((s, i) => ({ s, i })).sort((x, y) => tvScore(x.s) - tvScore(y.s) || x.i - y.i)[0]?.s;
+        if (!alt) return false;
+        payload.castTo = deviceId;
+        goTo(alt, 'tvslow', at);
+        return true;
     }
 
     async function switchSource(reason, onNoAlt) {
@@ -890,14 +914,23 @@ export function mountPlayer(root, payload, store) {
             }
             if (destroyed) return;
             loadAddonSubtitles();
-            // Já deu tela preta aqui (ou é HEVC/4K num PC que não mostra): converte direto,
-            // sem os segundos de som com tela preta.
-            if (kind === 'url' && (hadNoPicture(stream) || (isHeavy(stream) && heavyKnownBad())) && tryConvert(targetTime())) return;
-            await attach(mediaUrl);
+            if (payload.castTo) {
+                showMessage(`<p>${esc(t('tv.sendingNew'))}</p><div class="pc-spinner"></div>`);
+                await tvCast.send(payload.castTo, payload.startAt || 0);
+                return;
+            }
+            await startHere(targetTime());
         } catch (e) {
             if (!destroyed) onFatal(e);
         }
     })();
+
+    async function startHere(at) {
+        // Já deu tela preta aqui (ou é HEVC/4K num PC que não mostra): converte direto,
+        // sem os segundos de som com tela preta.
+        if (kind === 'url' && (hadNoPicture(stream) || (isHeavy(stream) && heavyKnownBad())) && tryConvert(at)) return;
+        await attach(mediaUrl); // a posição (startAt/biblioteca) é aplicada no loadedmetadata
+    }
 
     return {
         destroy() {

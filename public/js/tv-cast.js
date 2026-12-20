@@ -11,8 +11,12 @@ const post = (path, body) => fetch(path, { method: 'POST', headers: { 'Content-T
  * player: elemento .player; video: <video>; getUrl(): URL do stream que está tocando;
  * title: nome do filme; flash(texto): aviso rápido no player.
  */
-export function setupTvCast({ player, video, getUrl, title, flash, onCast = () => {}, onCastEnd = () => {} }) {
-    if (!document.body.classList.contains('has-dlna')) return () => {};
+/**
+ * onSlow(deviceId, posição): a fonte não acompanha o filme; o player tenta outra (1080p,
+ * x264) e a manda para a mesma TV. Devolve false se não houver outra fonte.
+ */
+export function setupTvCast({ player, video, getUrl, title, flash, onCast = () => {}, onCastEnd = () => {}, onSlow = async () => false }) {
+    if (!document.body.classList.contains('has-dlna')) return { destroy() {}, send() {} };
     const btn = player.querySelector('[data-pc="tv"]');
     btn.hidden = false;
 
@@ -23,6 +27,9 @@ export function setupTvCast({ player, video, getUrl, title, flash, onCast = () =
 
     let poll = null;
     let devices = [];
+    let slowHandled = false; // troca de fonte automática: uma vez por player (a nova fonte tem o seu)
+    let switchingSource = false;
+    let noAlt = false;
 
     function render(html) { panel.innerHTML = html; }
     function close() { panel.hidden = true; }
@@ -47,12 +54,12 @@ export function setupTvCast({ player, video, getUrl, title, flash, onCast = () =
             <div class="tv-actions"><button class="btn ghost small" data-tv="search">${esc(t('tv.searchAgain'))}</button><button class="btn ghost small" data-tv="close">${esc(t('tv.close'))}</button></div>`);
     }
 
-    async function send(id) {
+    async function send(id, start = video.currentTime || 0) {
         const url = getUrl();
         if (!url) { flash(t('tv.noStream')); return; }
         video.pause();
         onCast(); // a janela para de baixar/converter: a banda fica toda para a TV
-        await post('/tv/play', { deviceId: id, url, start: video.currentTime || 0, title });
+        await post('/tv/play', { deviceId: id, url, start, title });
         startPolling();
     }
 
@@ -62,6 +69,7 @@ export function setupTvCast({ player, video, getUrl, title, flash, onCast = () =
             let s;
             try { s = await (await fetch('/tv/status', { cache: 'no-store' })).json(); } catch { return; }
             const ses = s.session;
+            if (switchingSource) return; // o player já está indo para a outra fonte
             if (!ses) { clearInterval(poll); player.classList.remove('is-on-tv'); onCastEnd(); return; }
             player.classList.add('is-on-tv');
             let line;
@@ -70,9 +78,21 @@ export function setupTvCast({ player, video, getUrl, title, flash, onCast = () =
             else if (ses.state === 'error') line = t('tv.error', { e: ses.error });
             else line = t(ses.state === 'paused' ? 'tv.paused' : 'tv.playing', { tv: ses.device });
             const modeLine = ses.mode === 'transcode' ? t('tv.modeTranscode') : ses.mode === 'copy' ? t('tv.modeCopy') : '';
-            // Fonte mais lenta que o filme: a TV vai parar para carregar. Melhor avisar do que deixar girando.
-            const slow = !ses.done && ses.speed != null && ses.speed < 0.95 && ses.state !== 'error';
-            const warnText = ses.error && ses.state !== 'error' ? ses.error : slow ? t('tv.slow', { x: ses.speed.toFixed(1) }) : '';
+            // Fonte mais lenta que o filme (medida nos últimos ~20 s): a TV vai parar para carregar.
+            // Troca sozinho para outra fonte (1080p/x264); sem outra, só avisa.
+            const slow = !ses.done && ses.rate != null && ses.rate < 0.9 && ses.state !== 'error';
+            if (slow && !slowHandled) {
+                slowHandled = true;
+                switchingSource = true;
+                render(`<h3>${esc(t('tv.title'))}</h3><p class="tv-state">${esc(t('tv.switching', { x: ses.rate.toFixed(1) }))}</p><div class="pc-spinner tv-spin"></div>`);
+                panel.hidden = false;
+                const pos = ses.position ?? ses.start ?? video.currentTime ?? 0;
+                const ok = await onSlow(ses.deviceId, pos).catch(() => false);
+                if (ok) return; // o player troca de tela; o próximo painel continua dali
+                switchingSource = false;
+                noAlt = true;
+            }
+            const warnText = ses.error && ses.state !== 'error' ? ses.error : slow ? t(noAlt ? 'tv.slowNoAlt' : 'tv.slow', { x: ses.rate.toFixed(1) }) : '';
             const warn = warnText ? `<p class="small tv-warn">${esc(warnText)}</p>` : '';
             panel.hidden = false;
             render(`<h3>${esc(t('tv.title'))}</h3>
@@ -116,9 +136,12 @@ export function setupTvCast({ player, video, getUrl, title, flash, onCast = () =
     // Se já havia algo tocando na TV (ex.: voltou para esta tela), mostra o controle.
     fetch('/tv/status', { cache: 'no-store' }).then((r) => r.json()).then((s) => { if (s.session) startPolling(); }).catch(() => {});
 
-    return () => {
-        clearInterval(poll);
-        btn.removeEventListener('click', onBtn);
-        panel.remove();
+    return {
+        destroy() {
+            clearInterval(poll);
+            btn.removeEventListener('click', onBtn);
+            panel.remove();
+        },
+        send
     };
 }

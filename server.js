@@ -15,7 +15,7 @@ const path = require('path');
 const os = require('os');
 const { spawn, execFileSync } = require('child_process');
 
-const APP_VERSION = '1.1.7';
+const APP_VERSION = '1.1.8';
 const ADDON_PREFIX = '/addon';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DIST_EXE = path.join(__dirname, 'dist', 'VPlus.exe');
@@ -912,6 +912,8 @@ function startTranscode(session) {
     session.bytes = 0;
     session.outSec = 0; // segundos do filme já convertidos
     session.speed = null; // 1.0 = no ritmo do filme; abaixo disso a TV vai travar
+    session.samples = []; // [{ t, out }] dos últimos ~30 s: velocidade atual da fonte
+    session.rate = null;  // segundos de filme por segundo, medidos em >= 20 s (não a média desde o início)
     session.done = false;
     const out = fs.createWriteStream(session.file);
     const proc = spawn(FFMPEG_EXE, ffmpegArgs(session), { windowsHide: true });
@@ -925,7 +927,15 @@ function startTranscode(session) {
         for (const line of lines) {
             const kv = /^(out_time_us|speed)=(.*)$/.exec(line);
             if (!kv) { if (line.trim() && err.length < 4000) err += line + '\n'; continue; }
-            if (kv[1] === 'out_time_us' && Number(kv[2]) > 0) session.outSec = Number(kv[2]) / 1e6;
+            if (kv[1] === 'out_time_us' && Number(kv[2]) > 0) {
+                session.outSec = Number(kv[2]) / 1e6;
+                const now = Date.now();
+                session.samples.push({ t: now, out: session.outSec });
+                while (session.samples.length > 2 && now - session.samples[1].t >= 30000) session.samples.shift();
+                const first = session.samples[0];
+                const span = (now - first.t) / 1000;
+                if (span >= 20) session.rate = Math.round(((session.outSec - first.out) / span) * 100) / 100;
+            }
             if (kv[1] === 'speed' && parseFloat(kv[2]) >= 0) session.speed = parseFloat(kv[2]);
         }
     });
@@ -1083,7 +1093,7 @@ async function dlnaStatus() {
     const s = dlna.session;
     return {
         ffmpeg: { status: dlna.ffmpeg.status, progress: dlna.ffmpeg.progress, error: dlna.ffmpeg.error },
-        session: s ? { device: s.device.name, state: s.state, error: s.error, mode: s.mode, convertedMB: Math.round((s.bytes || 0) / 1048576), readySec: Math.round(s.outSec || 0), needSec: READY_SECONDS, speed: s.speed, done: !!s.done, position: await dlnaPosition() } : null
+        session: s ? { device: s.device.name, deviceId: s.device.id, rate: s.rate, start: s.start, state: s.state, error: s.error, mode: s.mode, convertedMB: Math.round((s.bytes || 0) / 1048576), readySec: Math.round(s.outSec || 0), needSec: READY_SECONDS, speed: s.speed, done: !!s.done, position: await dlnaPosition() } : null
     };
 }
 
