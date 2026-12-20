@@ -15,7 +15,7 @@ const path = require('path');
 const os = require('os');
 const { spawn, execFileSync } = require('child_process');
 
-const APP_VERSION = '1.1.6';
+const APP_VERSION = '1.1.7';
 const ADDON_PREFIX = '/addon';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DIST_EXE = path.join(__dirname, 'dist', 'VPlus.exe');
@@ -860,6 +860,7 @@ function ffmpegArgs(session) {
                 '-profile:v', 'high', '-level', '4.1', '-pix_fmt', 'yuv420p', '-vf', "scale='min(1920,iw)':-2"]),
         '-c:a', 'aac', '-ac', '2', '-b:a', '192k',
         '-max_muxing_queue_size', '2048',
+        '-nostats', '-progress', 'pipe:2', // quanto do filme já saiu e a velocidade (fonte lenta → TV trava)
         '-f', 'mpegts', '-mpegts_flags', '+resend_headers', 'pipe:1'
     ];
 }
@@ -880,7 +881,11 @@ const DLNA_HEADERS = {
 };
 
 const TV_CACHE_DIR = path.join(TOOLS_DIR, '..', 'tvcache');
-const READY_BYTES = 2 * 1024 * 1024; // chama a TV só quando já há ~2 MB prontos
+// Chama a TV só com folga: a Samsung trava e mostra "Verificação de rede" quando o vídeo
+// para de chegar. Com ~30 s prontos, uma fonte que oscila não chega a esvaziar a TV.
+const READY_SECONDS = 30;
+const READY_BYTES = 24 * 1024 * 1024; // se o ffmpeg não informar o tempo, usa o tamanho
+const READY_MIN_BYTES = 2 * 1024 * 1024; // no limite de tempo, chama a TV mesmo assim se houver isto
 const READY_TIMEOUT_MS = 120 * 1000;
 
 function stopFfmpeg(session = dlna.session) {
@@ -905,13 +910,25 @@ function startTranscode(session) {
     fs.mkdirSync(TV_CACHE_DIR, { recursive: true });
     session.file = path.join(TV_CACHE_DIR, `${session.token}.ts`);
     session.bytes = 0;
+    session.outSec = 0; // segundos do filme já convertidos
+    session.speed = null; // 1.0 = no ritmo do filme; abaixo disso a TV vai travar
     session.done = false;
     const out = fs.createWriteStream(session.file);
     const proc = spawn(FFMPEG_EXE, ffmpegArgs(session), { windowsHide: true });
     session.proc = proc;
     dlna.ffmpegProc = proc;
     let err = '';
-    proc.stderr.on('data', (d) => { if (err.length < 4000) err += d; });
+    let partial = '';
+    proc.stderr.on('data', (d) => {
+        const lines = (partial + d).split(/\r?\n/);
+        partial = lines.pop();
+        for (const line of lines) {
+            const kv = /^(out_time_us|speed)=(.*)$/.exec(line);
+            if (!kv) { if (line.trim() && err.length < 4000) err += line + '\n'; continue; }
+            if (kv[1] === 'out_time_us' && Number(kv[2]) > 0) session.outSec = Number(kv[2]) / 1e6;
+            if (kv[1] === 'speed' && parseFloat(kv[2]) >= 0) session.speed = parseFloat(kv[2]);
+        }
+    });
     proc.stdout.on('data', (chunk) => {
         if (!out.write(chunk)) { proc.stdout.pause(); out.once('drain', () => proc.stdout.resume()); }
         session.bytes += chunk.length;
@@ -920,7 +937,7 @@ function startTranscode(session) {
         out.end(() => { session.done = true; });
         if (session.proc === proc) session.proc = null;
         if (code && err && !session.stopped) { session.error = err.trim().split('\n').pop(); dlnaLog('ffmpeg:', session.error); }
-        dlnaLog(`conversão terminou (${Math.round(session.bytes / 1048576)} MB)`);
+        dlnaLog(`conversão terminou (${Math.round(session.bytes / 1048576)} MB, ${Math.round(session.outSec)} s do filme, ${session.speed ?? '?'}x)`);
     });
 }
 
@@ -929,9 +946,12 @@ function waitForBuffer(session) {
         const t0 = Date.now();
         const tick = () => {
             if (session.stopped) return reject(new Error('cancelado'));
-            if (session.bytes >= READY_BYTES || (session.done && session.bytes > 0)) return resolve();
+            if (session.outSec >= READY_SECONDS || (!session.outSec && session.bytes >= READY_BYTES) || (session.done && session.bytes > 0)) return resolve();
             if (session.done) return reject(new Error(session.error || 'o conversor não gerou vídeo'));
-            if (Date.now() - t0 > READY_TIMEOUT_MS) return reject(new Error('o vídeo está demorando demais para converter neste PC'));
+            if (Date.now() - t0 > READY_TIMEOUT_MS) {
+                if (session.bytes >= READY_MIN_BYTES) return resolve(); // fonte lenta: vai, mas o painel avisa
+                return reject(new Error('a fonte do filme quase não está mandando vídeo; escolha outra fonte'));
+            }
             setTimeout(tick, 250);
         };
         tick();
@@ -998,6 +1018,9 @@ async function dlnaPlay({ deviceId, url, start = 0, title = 'V+' }) {
     const u = new URL(url);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('só streams http(s) podem ir para a TV');
     if (dlna.session) await dlnaStop().catch(() => {});
+    // A janela do PC para de converter o mesmo filme: senão são duas cópias puxando da
+    // mesma fonte e a da TV fica sem banda. Se voltar a assistir no PC, recomeça sozinha.
+    if (play?.proc) { try { play.proc.kill(); } catch { /* já saiu */ } play.proc = null; }
     const session = { device, url: u.toString(), start: Math.max(0, Number(start) || 0), title: String(title).slice(0, 120), token: crypto.randomBytes(16).toString('hex'), state: 'preparing', error: null, mode: null, bytes: 0 };
     dlna.session = session;
     try {
@@ -1009,7 +1032,7 @@ async function dlnaPlay({ deviceId, url, start = 0, title = 'V+' }) {
         startTranscode(session);
         await ensureMediaServer(device.ip);
         await waitForBuffer(session);
-        dlnaLog(`buffer pronto (${Math.round(session.bytes / 1024)} KB), chamando a TV`);
+        dlnaLog(`buffer pronto (${Math.round(session.outSec)} s, ${Math.round(session.bytes / 1024)} KB, ${session.speed ?? '?'}x), chamando a TV`);
         const mediaUrl = `http://${dlna.mediaHost}:${dlna.mediaServer.address().port}/tv/${session.token}/video.ts`;
         const meta = `<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="0" parentID="-1" restricted="1"><dc:title>${xmlEscape(session.title)}</dc:title><upnp:class>object.item.videoItem.movie</upnp:class><res protocolInfo="http-get:*:video/mpeg:${DLNA_HEADERS['contentFeatures.dlna.org']}">${xmlEscape(mediaUrl)}</res></item></DIDL-Lite>`;
         await soap(device.avTransport, 'AVTransport', 'Stop', { InstanceID: 0 }).catch(() => {});
@@ -1060,7 +1083,7 @@ async function dlnaStatus() {
     const s = dlna.session;
     return {
         ffmpeg: { status: dlna.ffmpeg.status, progress: dlna.ffmpeg.progress, error: dlna.ffmpeg.error },
-        session: s ? { device: s.device.name, state: s.state, error: s.error, mode: s.mode, convertedMB: Math.round((s.bytes || 0) / 1048576), position: await dlnaPosition() } : null
+        session: s ? { device: s.device.name, state: s.state, error: s.error, mode: s.mode, convertedMB: Math.round((s.bytes || 0) / 1048576), readySec: Math.round(s.outSec || 0), needSec: READY_SECONDS, speed: s.speed, done: !!s.done, position: await dlnaPosition() } : null
     };
 }
 
@@ -1198,6 +1221,7 @@ async function waitSegment(p, n) {
 setInterval(() => {
     const p = play;
     if (!p) return;
+    if (dlna.session) p.lastAt = Date.now(); // filme na TV: a janela está só esperando
     if (Date.now() - p.lastAt > PLAY_IDLE_MS) { playLog('player parado, encerrando conversão'); return stopPlay(p); }
     if (p.proc && lastReady(p) - p.lastReq > PLAY_AHEAD) { try { p.proc.kill(); } catch { /* já saiu */ } p.proc = null; }
     fs.readdir(p.dir, (err, files) => {

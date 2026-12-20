@@ -174,7 +174,11 @@ export function mountPlayer(root, payload, store) {
     subsSelect = playerEl.querySelector('#subs');
     cleanups.push(setupControls({ player: playerEl, video, flash, onBack: () => { location.hash = backHref; } }));
     // App do Windows: enviar para smart TV por DLNA (o servidor local converte o vídeo).
-    cleanups.push(setupTvCast({ player: playerEl, video, getUrl: () => mediaUrl, title: displayName(preview.id, preview.name), flash }));
+    cleanups.push(setupTvCast({
+        player: playerEl, video, getUrl: () => mediaUrl, title: displayName(preview.id, preview.name), flash,
+        onCast: () => hls?.stopLoad(),
+        onCastEnd: () => hls?.startLoad(video.currentTime)
+    }));
     let hls = null;
     let triedTranscode = false;
     let mediaUrl = null;

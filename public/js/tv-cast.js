@@ -11,7 +11,7 @@ const post = (path, body) => fetch(path, { method: 'POST', headers: { 'Content-T
  * player: elemento .player; video: <video>; getUrl(): URL do stream que está tocando;
  * title: nome do filme; flash(texto): aviso rápido no player.
  */
-export function setupTvCast({ player, video, getUrl, title, flash }) {
+export function setupTvCast({ player, video, getUrl, title, flash, onCast = () => {}, onCastEnd = () => {} }) {
     if (!document.body.classList.contains('has-dlna')) return () => {};
     const btn = player.querySelector('[data-pc="tv"]');
     btn.hidden = false;
@@ -51,6 +51,7 @@ export function setupTvCast({ player, video, getUrl, title, flash }) {
         const url = getUrl();
         if (!url) { flash(t('tv.noStream')); return; }
         video.pause();
+        onCast(); // a janela para de baixar/converter: a banda fica toda para a TV
         await post('/tv/play', { deviceId: id, url, start: video.currentTime || 0, title });
         startPolling();
     }
@@ -61,15 +62,18 @@ export function setupTvCast({ player, video, getUrl, title, flash }) {
             let s;
             try { s = await (await fetch('/tv/status', { cache: 'no-store' })).json(); } catch { return; }
             const ses = s.session;
-            if (!ses) { clearInterval(poll); player.classList.remove('is-on-tv'); return; }
+            if (!ses) { clearInterval(poll); player.classList.remove('is-on-tv'); onCastEnd(); return; }
             player.classList.add('is-on-tv');
             let line;
             if (s.ffmpeg.status === 'downloading') line = t('tv.downloading', { p: s.ffmpeg.progress });
-            else if (ses.state === 'preparing') line = ses.convertedMB ? t('tv.preparingMB', { mb: ses.convertedMB }) : t('tv.preparing');
+            else if (ses.state === 'preparing') line = ses.readySec ? t('tv.preparingSec', { s: Math.min(ses.readySec, ses.needSec), n: ses.needSec }) : ses.convertedMB ? t('tv.preparingMB', { mb: ses.convertedMB }) : t('tv.preparing');
             else if (ses.state === 'error') line = t('tv.error', { e: ses.error });
             else line = t(ses.state === 'paused' ? 'tv.paused' : 'tv.playing', { tv: ses.device });
             const modeLine = ses.mode === 'transcode' ? t('tv.modeTranscode') : ses.mode === 'copy' ? t('tv.modeCopy') : '';
-            const warn = ses.error && ses.state !== 'error' ? `<p class="small tv-warn">${esc(ses.error)}</p>` : '';
+            // Fonte mais lenta que o filme: a TV vai parar para carregar. Melhor avisar do que deixar girando.
+            const slow = !ses.done && ses.speed != null && ses.speed < 0.95 && ses.state !== 'error';
+            const warnText = ses.error && ses.state !== 'error' ? ses.error : slow ? t('tv.slow', { x: ses.speed.toFixed(1) }) : '';
+            const warn = warnText ? `<p class="small tv-warn">${esc(warnText)}</p>` : '';
             panel.hidden = false;
             render(`<h3>${esc(t('tv.title'))}</h3>
                 <p class="tv-state">${esc(line)}</p>
@@ -101,6 +105,7 @@ export function setupTvCast({ player, video, getUrl, title, flash }) {
             clearInterval(poll);
             player.classList.remove('is-on-tv');
             close();
+            onCastEnd();
             flash(t('tv.stopped'));
         }
     };
