@@ -174,6 +174,7 @@ export function mountPlayer(root, payload, store) {
     subsSelect = playerEl.querySelector('#subs');
     cleanups.push(setupControls({ player: playerEl, video, flash, onBack: () => { location.hash = backHref; } }));
     // App do Windows: enviar para smart TV por DLNA (o servidor local converte o vídeo).
+    const MAX_TV_SWITCHES = 3; // trocas automáticas seguidas por fonte lenta na TV
     // payload.castTo: veio de uma troca automática de fonte enquanto a TV tocava; a nova
     // fonte vai direto para a TV, sem tocar na janela.
     const tvCast = setupTvCast({
@@ -183,7 +184,8 @@ export function mountPlayer(root, payload, store) {
             if (hls) hls.startLoad(video.currentTime);
             else if (payload.castTo && mediaUrl && !video.src) startHere(payload.startAt || 0); // TV parada: assiste aqui
         },
-        onSlow: (deviceId, at) => switchForTv(deviceId, at)
+        onSlow: (deviceId, at) => switchForTv(deviceId, at),
+        canSwitch: (payload.tvSwitches || 0) < MAX_TV_SWITCHES
     });
     cleanups.push(tvCast.destroy);
     let hls = null;
@@ -580,8 +582,9 @@ export function mountPlayer(root, payload, store) {
         stopRace();
         flash(t(reason === 'nopic' ? 'player.noPictureSwitch' : reason === 'dead' && !everPlayed ? 'player.autoSwitch' : 'player.slowSwitch', { s: alt.name || addonName || '' }));
         const castTo = reason === 'tvslow' ? payload.castTo : undefined; // só a troca da TV continua na TV
+        const tvSwitches = reason === 'tvslow' ? payload.tvSwitches : undefined;
         if (reason !== 'nopic') saveProgress(true); // não grava a fonte sem imagem como "última usada"
-        const nextPayload = { ...payload, stream: alt, startAt: at > 0 ? at : undefined, tried: [...tried, keyOf(alt)].filter(Boolean), castTo };
+        const nextPayload = { ...payload, stream: alt, startAt: at > 0 ? at : undefined, tried: [...tried, keyOf(alt)].filter(Boolean), castTo, tvSwitches };
         setTimeout(() => { if (!destroyed) location.replace(`#/player?p=${encodePayload(nextPayload)}`); }, 300);
     }
 
@@ -596,6 +599,7 @@ export function mountPlayer(root, payload, store) {
         const alt = alts.map((s, i) => ({ s, i })).sort((x, y) => tvScore(x.s) - tvScore(y.s) || x.i - y.i)[0]?.s;
         if (!alt) return false;
         payload.castTo = deviceId;
+        payload.tvSwitches = (payload.tvSwitches || 0) + 1;
         goTo(alt, 'tvslow', at);
         return true;
     }

@@ -15,7 +15,7 @@ const path = require('path');
 const os = require('os');
 const { spawn, execFileSync } = require('child_process');
 
-const APP_VERSION = '1.1.8';
+const APP_VERSION = '1.1.9';
 const ADDON_PREFIX = '/addon';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DIST_EXE = path.join(__dirname, 'dist', 'VPlus.exe');
@@ -1022,7 +1022,7 @@ async function ensureMediaServer(tvIp) {
 }
 
 // ---------- ações ----------
-async function dlnaPlay({ deviceId, url, start = 0, title = 'V+' }) {
+async function dlnaPlay({ deviceId, url, start = 0, title = 'V+', id = '' }) {
     const device = dlna.devices.get(deviceId);
     if (!device) throw new Error('TV não encontrada; procure de novo');
     const u = new URL(url);
@@ -1031,7 +1031,7 @@ async function dlnaPlay({ deviceId, url, start = 0, title = 'V+' }) {
     // A janela do PC para de converter o mesmo filme: senão são duas cópias puxando da
     // mesma fonte e a da TV fica sem banda. Se voltar a assistir no PC, recomeça sozinha.
     if (play?.proc) { try { play.proc.kill(); } catch { /* já saiu */ } play.proc = null; }
-    const session = { device, url: u.toString(), start: Math.max(0, Number(start) || 0), title: String(title).slice(0, 120), token: crypto.randomBytes(16).toString('hex'), state: 'preparing', error: null, mode: null, bytes: 0 };
+    const session = { id: String(id).slice(0, 32), device, url: u.toString(), start: Math.max(0, Number(start) || 0), title: String(title).slice(0, 120), token: crypto.randomBytes(16).toString('hex'), state: 'preparing', error: null, mode: null, bytes: 0 };
     dlna.session = session;
     try {
         await ensureFfmpeg();
@@ -1093,7 +1093,7 @@ async function dlnaStatus() {
     const s = dlna.session;
     return {
         ffmpeg: { status: dlna.ffmpeg.status, progress: dlna.ffmpeg.progress, error: dlna.ffmpeg.error },
-        session: s ? { device: s.device.name, deviceId: s.device.id, rate: s.rate, start: s.start, state: s.state, error: s.error, mode: s.mode, convertedMB: Math.round((s.bytes || 0) / 1048576), readySec: Math.round(s.outSec || 0), needSec: READY_SECONDS, speed: s.speed, done: !!s.done, position: await dlnaPosition() } : null
+        session: s ? { id: s.id, device: s.device.name, deviceId: s.device.id, rate: s.rate, start: s.start, state: s.state, error: s.error, mode: s.mode, convertedMB: Math.round((s.bytes || 0) / 1048576), readySec: Math.round(s.outSec || 0), needSec: READY_SECONDS, speed: s.speed, done: !!s.done, position: await dlnaPosition() } : null
     };
 }
 
@@ -1122,8 +1122,10 @@ function handleTvRoute(urlPath, req, res) {
             try { u = new URL(b.url); } catch { throw new Error('endereço do vídeo inválido'); }
             if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('só streams http(s) podem ir para a TV');
             // Não espera a conversão/baixa terminar: a janela acompanha por /tv/status.
-            dlnaPlay(b).catch((e) => dlnaLog('falha ao enviar:', e.message));
-            return { ok: true };
+            // O id diz à janela qual envio é o dela (a troca automática de fonte só olha o seu).
+            const id = crypto.randomBytes(6).toString('hex');
+            dlnaPlay({ ...b, id }).catch((e) => dlnaLog('falha ao enviar:', e.message));
+            return { ok: true, id };
         }));
     }
     if (urlPath === '/tv/pause') return done(dlnaControl('pause'));
