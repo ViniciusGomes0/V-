@@ -8,7 +8,7 @@ import { controlsMarkup, setupControls } from './player-controls.js';
 import { setupTvCast } from './tv-cast.js';
 import { t, lang as uiLang } from './i18n.js';
 import { displayName } from './titles.js';
-import { isHeavy, heavyOk, hadNoPicture, markNoPicture, markPicture } from './codecs.js';
+import { isHeavy, heavyOk, hadNoPicture, markNoPicture, markPicture, canConvert, heavyKnownBad } from './codecs.js';
 
 // hls.js 1.7.5 copiado do npm (integridade sha512 conferida) para não depender de CDN externo.
 const HLS_JS_URL = '/vendor/hls-1.7.5.min.js';
@@ -179,7 +179,7 @@ export function mountPlayer(root, payload, store) {
     let triedTranscode = false;
     let mediaUrl = null;
 
-    async function attach(url) {
+    async function attach(url, startAt = 0) {
         hls?.destroy();
         hls = null;
         stage.innerHTML = '';
@@ -189,11 +189,12 @@ export function mountPlayer(root, payload, store) {
             const Hls = await loadHlsJs();
             if (destroyed) return;
             if (!Hls.isSupported()) throw new Error('HLS não suportado neste navegador.');
-            hls = new Hls();
+            hls = new Hls(startAt > 0 ? { startPosition: startAt } : {});
             hls.on(Hls.Events.ERROR, (_, data) => { if (data.fatal) onFatal(new Error(`HLS: ${data.details}`)); });
             hls.loadSource(url);
             hls.attachMedia(video);
         } else {
+            if (startAt > 0) video.addEventListener('loadedmetadata', () => { video.currentTime = startAt; }, { once: true });
             video.src = url;
         }
         autoStart();
@@ -230,13 +231,8 @@ export function mountPlayer(root, payload, store) {
     });
 
     function onFatal(error) {
-        const s = store.getState();
-        // Formato que o navegador não decodifica (MKV/HEVC/AC3…): pede transcodificação ao servidor.
-        if (!triedTranscode && mediaUrl && s.server.status === 'online' && !isHlsUrl(mediaUrl)) {
-            triedTranscode = true;
-            attach(hlsTranscodeUrl(serverUrl, mediaUrl)).catch(onFatal);
-            return;
-        }
+        // Formato que o navegador não decodifica (MKV/HEVC/AC3…): pede conversão ao servidor.
+        if (tryConvert(0, error)) return;
         const fail = () => showMessage(`<p>${esc(t('player.failed'))}</p><p class="muted small">${esc(error.message || error)}</p><a class="btn ghost" href="${esc(backHref)}">${esc(t('player.otherStream'))}</a>`);
         // Antes de mostrar o erro, tenta sozinho a próxima fonte do mesmo addon (a pessoa não precisa escolher).
         if (!switching && !destroyed) { switchSource('dead', fail); return; }
@@ -260,7 +256,11 @@ export function mountPlayer(root, payload, store) {
         return video.currentTime;
     };
     const stallTimer = setInterval(() => {
-        if (destroyed || !mediaUrl || video.paused || video.ended || video.seeking) return;
+        if (destroyed || converting || !mediaUrl || video.paused || video.ended || video.seeking) return;
+        // Antes do primeiro play quem cuida é o slowCheck (corrida + troca). Recarregar aqui
+        // reiniciava a conexão a cada 8 s, renovava o lastSign e a troca de fonte nunca vinha;
+        // com HLS o ciclo era infinito.
+        if (!everPlayed) return;
         if (video.currentTime !== lastTime) {
             lastTime = video.currentTime;
             lastMove = Date.now();
@@ -381,7 +381,7 @@ export function mountPlayer(root, payload, store) {
     let playedFrom = -1;
     video.addEventListener('seeking', () => { playedFrom = -1; suspectAt = 0; });
     const picCheck = setInterval(() => {
-        if (destroyed || picChecked || switching || !mediaUrl || video.paused) return;
+        if (destroyed || picChecked || switching || converting || !mediaUrl || video.paused) return;
         if (playedFrom < 0) { playedFrom = video.currentTime; return; }
         if (video.currentTime - playedFrom < 4) return;
         const frames = video.webkitDecodedFrameCount;
@@ -403,15 +403,50 @@ export function mountPlayer(root, payload, store) {
     cleanups.push(() => clearInterval(picCheck));
 
     function noPicture() {
-        const s = store.getState();
+        markNoPicture(stream); // da próxima vez já começa convertendo (ou nem escolhe esta fonte)
         // App do Windows/servidor ligado: converte o vídeo para um formato que aparece.
-        if (!triedTranscode && s.server.status === 'online' && !isHlsUrl(mediaUrl)) {
+        if (tryConvert(video.currentTime)) return;
+        noPictureFallback();
+    }
+
+    // ---------- conversão (HEVC/x265, 10 bits, 4K → H.264) ----------
+    // 1) servidor do Stremio ligado (porta 11470): o hlsv2 dele;
+    // 2) app do Windows: o próprio servidor do V+ converte com o ffmpeg (rotas /play/*).
+    let convertId = null;
+    let converting = false;
+    function tryConvert(at, cause) {
+        if (triedTranscode || !mediaUrl || isHlsUrl(mediaUrl) || destroyed) return false;
+        if (store.getState().server.status === 'online') {
             triedTranscode = true;
-            const at = video.currentTime;
             attach(hlsTranscodeUrl(serverUrl, mediaUrl)).then(() => { if (at > 0) video.currentTime = at; }).catch(onFatal);
-            return;
+            return true;
         }
-        markNoPicture(stream); // não escolhe mais esta fonte sozinho neste aparelho
+        if (!canConvert() || !/^https?:/.test(mediaUrl)) return false;
+        triedTranscode = true;
+        converting = true;
+        stopRace();
+        video.pause();
+        showMessage(`<p>${esc(t('player.converting'))}</p><p class="muted small">${esc(t('player.convertingSub'))}</p><div class="pc-spinner"></div>`);
+        (async () => {
+            const resp = await fetch('/play/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: mediaUrl }) });
+            const body = await resp.json().catch(() => ({}));
+            if (!resp.ok || !body.playlist) throw new Error(body.err || `HTTP ${resp.status}`);
+            if (destroyed) { fetch(`/play/${body.id}/stop`, { method: 'POST' }).catch(() => {}); return; }
+            convertId = body.id;
+            lastSign = Date.now();
+            await attach(new URL(body.playlist, location.href).href, at > 1 ? at : 0);
+        })().then(() => { converting = false; }).catch((e) => {
+            converting = false;
+            if (destroyed) return;
+            // Não deu para converter: segue o caminho antigo (outra fonte ou aviso).
+            if (cause) onFatal(cause);
+            else noPictureFallback(e);
+        });
+        return true;
+    }
+    cleanups.push(() => { if (convertId) fetch(`/play/${convertId}/stop`, { method: 'POST', keepalive: true }).catch(() => {}); });
+
+    function noPictureFallback() {
         video.pause();
         // Outra fonte do mesmo addon que mostre imagem: troca sem perguntar.
         if (!switching && !destroyed) {
@@ -491,15 +526,32 @@ export function mountPlayer(root, payload, store) {
         });
     }
 
+    // Nunca começou e não há mais fonte para tentar: mostra o erro em vez de ficar
+    // carregando para sempre (antes só piscava o aviso a cada 20 s).
+    const GIVE_UP_MS = 60000;
+    let gaveUp = false;
+    function giveUp() {
+        if (gaveUp || everPlayed || destroyed) return;
+        gaveUp = true;
+        clearInterval(slowCheck);
+        stopRace();
+        video.removeAttribute('src');
+        video.load();
+        hls?.destroy();
+        hls = null;
+        showMessage(`<p>${esc(t('player.failed'))}</p><p class="muted small">${esc(t('player.slowNoAlt'))}</p><a class="btn ghost" href="${esc(backHref)}">${esc(t('player.otherStream'))}</a>`);
+    }
+
     const slowCheck = setInterval(() => {
-        if (destroyed || switching || !mediaUrl) return;
+        if (destroyed || switching || converting || !mediaUrl) return;
         const ready = video.readyState >= 3;
         if (!everPlayed) {
             if (ready || video.paused && video.currentTime > 0) { stopRace(); return; }
             // antes de começar (torrent precisa de tempo para achar peers: aí não corre)
             if (kind !== 'url') return;
             if (Date.now() - mountedAt > RACE_AFTER_MS) startRace();
-            if (Date.now() - lastSign > HARD_SWITCH_MS) switchSource('slow');
+            if (Date.now() - lastSign > HARD_SWITCH_MS) switchSource('slow', giveUp);
+            else if (Date.now() - mountedAt > GIVE_UP_MS) giveUp();
         } else if (waitingSince && !video.paused) {
             const ms = Date.now() - waitingSince;
             if (ms > RACE_AFTER_MS) startRace();
@@ -833,8 +885,11 @@ export function mountPlayer(root, payload, store) {
                 throw new Error(t('player.kindUnsupported', { k: kind }));
             }
             if (destroyed) return;
-            await attach(mediaUrl);
             loadAddonSubtitles();
+            // Já deu tela preta aqui (ou é HEVC/4K num PC que não mostra): converte direto,
+            // sem os segundos de som com tela preta.
+            if (kind === 'url' && (hadNoPicture(stream) || (isHeavy(stream) && heavyKnownBad())) && tryConvert(targetTime())) return;
+            await attach(mediaUrl);
         } catch (e) {
             if (!destroyed) onFatal(e);
         }

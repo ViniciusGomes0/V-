@@ -15,7 +15,7 @@ const path = require('path');
 const os = require('os');
 const { spawn, execFileSync } = require('child_process');
 
-const APP_VERSION = '1.1.5';
+const APP_VERSION = '1.1.6';
 const ADDON_PREFIX = '/addon';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DIST_EXE = path.join(__dirname, 'dist', 'VPlus.exe');
@@ -198,6 +198,7 @@ function handleRequest(req, res) {
                 version: APP_VERSION,
                 webVersion: activeWeb ? activeWeb.commit.slice(0, 7) : 'embutida',
                 dlna: process.platform === 'win32', // envio para TV disponível neste servidor
+                transcode: process.platform === 'win32', // converte HEVC/10 bits/4K para tocar aqui (/play/*)
                 desktop: IS_DESKTOP,
                 ...(IS_DESKTOP ? { deviceId: getDesktopDeviceId() } : {}),
                 installerUrl: localInstaller || base.installerUrl || ''
@@ -215,6 +216,7 @@ function handleRequest(req, res) {
             return res.end();
         }
         if (urlPath.startsWith('/tv/')) return handleTvRoute(urlPath, req, res); // TV por DLNA (só no PC)
+        if (urlPath.startsWith('/play/')) return handlePlayRoute(urlPath, req, res); // conversão para tocar aqui
         if (IS_DESKTOP && urlPath === '/update/status') return sendJSON(res, 200, publicUpdateState());
         if (IS_DESKTOP && urlPath === '/update/apply' && req.method === 'POST') {
             if (!sameOriginOnly(req)) return sendJSON(res, 403, { err: 'forbidden' });
@@ -694,25 +696,33 @@ const xmlEscape = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').
 /** Procura TVs (MediaRenderer) na rede local. */
 async function discoverRenderers(timeoutMs = 3500) {
     const locations = new Map(); // location → ip de quem respondeu
-    await new Promise((resolve) => {
+    const msg = Buffer.from([
+        'M-SEARCH * HTTP/1.1', `HOST: ${SSDP_ADDR}:${SSDP_PORT}`, 'MAN: "ssdp:discover"', 'MX: 2',
+        'ST: urn:schemas-upnp-org:device:MediaRenderer:1', '', ''
+    ].join('\r\n'));
+    // Um socket por placa de rede: com VPN (Radmin, Hamachi...) ou Hyper-V/WSL instalados,
+    // o Windows manda o multicast só pela interface "padrão", que muitas vezes não é a
+    // da rede da TV. Amarrando cada socket a um IP, a busca sai por todas.
+    const ifaceIps = Object.values(os.networkInterfaces()).flat()
+        .filter((a) => a && a.family === 'IPv4' && !a.internal)
+        .map((a) => a.address);
+    await Promise.all([null, ...ifaceIps].map((ifaceIp) => new Promise((resolve) => {
         const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
-        const msg = Buffer.from([
-            'M-SEARCH * HTTP/1.1', `HOST: ${SSDP_ADDR}:${SSDP_PORT}`, 'MAN: "ssdp:discover"', 'MX: 2',
-            'ST: urn:schemas-upnp-org:device:MediaRenderer:1', '', ''
-        ].join('\r\n'));
         sock.on('message', (buf, rinfo) => {
             const loc = /^LOCATION:\s*(\S+)/im.exec(buf.toString());
             if (loc && isPrivateIp(rinfo.address)) locations.set(loc[1], rinfo.address);
         });
-        sock.on('error', () => resolve());
-        sock.bind(0, () => {
-            const send = () => sock.send(msg, SSDP_PORT, SSDP_ADDR, () => {});
+        sock.on('error', () => { try { sock.close(); } catch { /* já fechado */ } resolve(); });
+        const onBound = () => {
+            if (ifaceIp) { try { sock.setMulticastInterface(ifaceIp); } catch { /* ignora */ } }
+            const send = () => { try { sock.send(msg, SSDP_PORT, SSDP_ADDR, () => {}); } catch { /* fechado */ } };
             send();
             setTimeout(send, 400);
             setTimeout(send, 1200);
-        });
+        };
+        if (ifaceIp) sock.bind(0, ifaceIp, onBound); else sock.bind(0, onBound);
         setTimeout(() => { try { sock.close(); } catch { /* já fechado */ } resolve(); }, timeoutMs);
-    });
+    })));
 
     const found = [];
     await Promise.all([...locations].map(async ([location, ip]) => {
@@ -827,7 +837,9 @@ function probe(url) {
             const codec = /Video: (\w+)/.exec(line)?.[1];
             const size = /, (\d{2,5})x(\d{2,5})/.exec(line);
             const pix = /\b(yuv[0-9a-z]+|nv12|p010le)\b/.exec(line)?.[1] || '';
-            resolve(codec && size ? { codec, pix, width: Number(size[1]), height: Number(size[2]) } : null);
+            const d = /Duration: (\d+):(\d\d):(\d\d(?:\.\d+)?)/.exec(err);
+            const duration = d ? Number(d[1]) * 3600 + Number(d[2]) * 60 + Number(d[3]) : 0;
+            resolve(codec && size ? { codec, pix, width: Number(size[1]), height: Number(size[2]), duration } : null);
         });
         p.on('error', () => { clearTimeout(timer); resolve(null); });
     });
@@ -1087,7 +1099,174 @@ function handleTvRoute(urlPath, req, res) {
     return sendJSON(res, 404, { err: 'not found' });
 }
 
-process.on('exit', () => stopFfmpeg());
+// ---------------------------------------------------------------------------
+// Conversão para tocar NA PRÓPRIA JANELA (HEVC/x265, 10 bits, 4K, AV1 → H.264 + AAC).
+//
+// O Edge/Chrome toca o som desses arquivos mas a imagem fica preta. Em vez de depender do
+// servidor do Stremio (porta 11470), o próprio V+ converte com o mesmo ffmpeg da TV e entrega
+// um HLS "VOD": a lista já tem o filme inteiro (duração real, barra de progresso e saltos
+// funcionam) e cada pedaço de 6 s é convertido sob demanda. Pulou para longe? O ffmpeg
+// recomeça daquele ponto. Pedaços só existem no disco depois de prontos (-hls_flags temp_file).
+// ---------------------------------------------------------------------------
+const PLAY_SEG = 6;
+const PLAY_DIR = path.join(TOOLS_DIR, '..', 'playcache');
+const PLAY_AHEAD = 50;                // converte até ~5 min à frente do que o player pediu
+const PLAY_KEEP_BEHIND = 60;          // apaga pedaços mais antigos que isso (disco)
+const PLAY_IDLE_MS = 90 * 1000;       // player fechado/sumiu: para tudo
+const PLAY_SEG_WAIT_MS = 90 * 1000;
+let play = null; // { id, url, duration, segs, dir, proc, from, lastReq, lastAt, error, stopped }
+
+const playLog = (...a) => (IS_DESKTOP ? log('[play]', ...a) : console.log('[play]', ...a));
+const segFile = (p, n) => path.join(p.dir, `${n}.ts`);
+
+function stopPlay(p = play) {
+    if (!p) return;
+    p.stopped = true;
+    if (p.proc) { try { p.proc.kill(); } catch { /* já saiu */ } p.proc = null; }
+    if (play === p) play = null;
+    setTimeout(() => fs.rm(p.dir, { recursive: true, force: true }, () => {}), 1500);
+}
+
+function playArgs(p, from) {
+    const start = from * PLAY_SEG;
+    return [
+        ...FFMPEG_INPUT_ARGS, '-loglevel', 'error',
+        ...(start > 0 ? ['-ss', String(start)] : []),
+        '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5',
+        '-hwaccel', 'auto', // placa de vídeo decodifica HEVC/4K quando puder
+        '-i', p.url,
+        '-map', '0:v:0', '-map', '0:a:0?', '-sn', '-dn',
+        '-c:v', 'libx264', '-preset', 'superfast', '-crf', '21', '-maxrate', '12M', '-bufsize', '24M',
+        '-profile:v', 'high', '-level', '4.1', '-pix_fmt', 'yuv420p', '-vf', "scale='min(1920,iw)':-2",
+        // um quadro-chave a cada 6 s: cada pedaço começa exatamente onde a lista diz
+        '-force_key_frames', `expr:gte(t,n_forced*${PLAY_SEG})`, '-sc_threshold', '0',
+        '-c:a', 'aac', '-ac', '2', '-b:a', '192k',
+        '-max_muxing_queue_size', '4096',
+        '-output_ts_offset', String(start), // tempos do pedaço = posição no filme
+        '-f', 'hls', '-hls_time', String(PLAY_SEG), '-hls_list_size', '0', '-hls_segment_type', 'mpegts',
+        '-start_number', String(from), '-hls_flags', 'temp_file+independent_segments',
+        '-hls_segment_filename', path.join(p.dir, '%d.ts'), path.join(p.dir, `ff-${from}.m3u8`)
+    ];
+}
+
+function startPlayProc(p, from) {
+    if (p.proc) { try { p.proc.kill(); } catch { /* já saiu */ } }
+    p.from = from;
+    p.error = null;
+    const proc = spawn(FFMPEG_EXE, playArgs(p, from), { windowsHide: true });
+    p.proc = proc;
+    let err = '';
+    proc.stderr.on('data', (d) => { if (err.length < 4000) err += d; });
+    proc.on('error', (e) => { if (p.proc === proc) { p.proc = null; p.error = e.message; } });
+    proc.on('close', (code) => {
+        if (p.proc !== proc) return; // substituído por outro (salto)
+        p.proc = null;
+        if (code && !p.stopped && err.trim()) { p.error = err.trim().split('\n').pop(); playLog('ffmpeg:', p.error); }
+    });
+    playLog(`convertendo a partir de ${from * PLAY_SEG}s`);
+}
+
+/** Último pedaço pronto em sequência a partir de "from" (-1 se nenhum). */
+function lastReady(p) {
+    let n = p.from - 1;
+    while (n + 1 < p.segs && fs.existsSync(segFile(p, n + 1))) n++;
+    return n;
+}
+
+async function waitSegment(p, n) {
+    if (n < 0 || n >= p.segs) throw new Error('pedaço inexistente');
+    p.lastReq = n;
+    p.lastAt = Date.now();
+    if (fs.existsSync(segFile(p, n))) return;
+    // O ffmpeg atual chega nele logo? Espera. Senão (salto ou parado), recomeça dali.
+    const reach = p.proc ? lastReady(p) : -2;
+    if (!p.proc || n < p.from || n > reach + 4) startPlayProc(p, n);
+    const t0 = Date.now();
+    while (!fs.existsSync(segFile(p, n))) {
+        if (p.stopped) throw new Error('parado');
+        if (!p.proc) {
+            if (fs.existsSync(segFile(p, n))) return;
+            throw new Error(p.error || 'o conversor parou');
+        }
+        if (Date.now() - t0 > PLAY_SEG_WAIT_MS) throw new Error('conversão lenta demais neste PC');
+        await new Promise((r) => setTimeout(r, 150));
+    }
+}
+
+// Faxina: player sumiu → para; ffmpeg muito à frente → para (recomeça quando pedirem);
+// pedaços já vistos há muito tempo → apaga.
+setInterval(() => {
+    const p = play;
+    if (!p) return;
+    if (Date.now() - p.lastAt > PLAY_IDLE_MS) { playLog('player parado, encerrando conversão'); return stopPlay(p); }
+    if (p.proc && lastReady(p) - p.lastReq > PLAY_AHEAD) { try { p.proc.kill(); } catch { /* já saiu */ } p.proc = null; }
+    fs.readdir(p.dir, (err, files) => {
+        if (err) return;
+        for (const f of files) {
+            const n = /^(\d+)\.ts$/.exec(f)?.[1];
+            if (n && (Number(n) < p.lastReq - PLAY_KEEP_BEHIND || Number(n) > p.lastReq + PLAY_AHEAD * 3)) fs.rm(path.join(p.dir, f), { force: true }, () => {});
+        }
+    });
+}, 5000).unref();
+
+fs.rm(PLAY_DIR, { recursive: true, force: true }, () => {}); // sobras de quando o app fechou no meio
+
+async function startPlay(url) {
+    let u;
+    try { u = new URL(url); } catch { throw new Error('endereço do vídeo inválido'); }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('só streams http(s) podem ser convertidos');
+    await ensureFfmpeg();
+    const info = await probe(u.toString());
+    if (!info) throw new Error('não consegui ler este vídeo');
+    if (!(info.duration > 0)) throw new Error('vídeo sem duração (ao vivo) não é convertido');
+    stopPlay(); // um filme por vez: poupa a CPU
+    const id = crypto.randomBytes(12).toString('hex');
+    const dir = path.join(PLAY_DIR, id);
+    fs.mkdirSync(dir, { recursive: true });
+    play = { id, url: u.toString(), duration: info.duration, segs: Math.ceil(info.duration / PLAY_SEG), dir, proc: null, from: 0, lastReq: 0, lastAt: Date.now(), error: null, stopped: false };
+    playLog('vídeo:', `${info.codec} ${info.pix} ${info.width}x${info.height} ${Math.round(info.duration)}s`, '→ h264');
+    return { id, playlist: `/play/${id}/index.m3u8`, codec: info.codec };
+}
+
+function playlistText(p) {
+    const lines = ['#EXTM3U', '#EXT-X-VERSION:3', `#EXT-X-TARGETDURATION:${PLAY_SEG}`, '#EXT-X-MEDIA-SEQUENCE:0', '#EXT-X-PLAYLIST-TYPE:VOD', '#EXT-X-INDEPENDENT-SEGMENTS'];
+    for (let n = 0; n < p.segs; n++) {
+        const len = Math.min(PLAY_SEG, p.duration - n * PLAY_SEG);
+        lines.push(`#EXTINF:${len.toFixed(3)},`, `${n}.ts`);
+    }
+    lines.push('#EXT-X-ENDLIST', '');
+    return lines.join('\n');
+}
+
+/** Rotas /play/* (só a janela do app): start, index.m3u8, N.ts, stop. */
+function handlePlayRoute(urlPath, req, res) {
+    if (!sameOriginOnly(req)) return sendJSON(res, 403, { err: 'forbidden' });
+    if (urlPath === '/play/start' && req.method === 'POST') {
+        return readJsonBody(req).then((b) => startPlay(b.url))
+            .then((body) => sendJSON(res, 200, body))
+            .catch((e) => sendJSON(res, 400, { err: e.message }));
+    }
+    const m = /^\/play\/([0-9a-f]{24})\/(index\.m3u8|(\d+)\.ts|stop)$/.exec(urlPath);
+    const p = play;
+    if (!m || !p || p.id !== m[1]) return sendJSON(res, 404, { err: 'not found' });
+    if (m[2] === 'stop') { stopPlay(p); return sendJSON(res, 200, { ok: true }); }
+    if (m[2] === 'index.m3u8') {
+        p.lastAt = Date.now();
+        res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Cache-Control': 'no-store' });
+        return res.end(playlistText(p));
+    }
+    const n = Number(m[3]);
+    waitSegment(p, n).then(() => {
+        const file = segFile(p, n);
+        fs.stat(file, (err, st) => {
+            if (err) return sendJSON(res, 503, { err: 'pedaço indisponível' });
+            res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': st.size, 'Cache-Control': 'no-store' });
+            fs.createReadStream(file).pipe(res);
+        });
+    }).catch((e) => { if (!res.headersSent) sendJSON(res, 503, { err: e.message }); });
+}
+
+process.on('exit', () => { stopFfmpeg(); stopPlay(); });
 
 async function runDesktop() {
     if (!RUNNING_INSTALLED && !process.argv.includes('--portable')) {

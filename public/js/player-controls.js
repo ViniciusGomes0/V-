@@ -149,7 +149,7 @@ export function setupControls({ player, video, flash, onBack }) {
     };
     const syncTime = () => {
         const d = video.duration;
-        dur.textContent = isFinite(d) ? formatTime(d) : t('pc.live');
+        dur.textContent = isFinite(d) ? formatTime(d) : d === Infinity ? t('pc.live') : '--:--'; // NaN = ainda carregando, não é ao vivo
         if (dragging) return;
         cur.textContent = formatTime(video.currentTime);
         setBar(isFinite(d) && d > 0 ? video.currentTime / d : 0);

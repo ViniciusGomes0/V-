@@ -8,7 +8,7 @@ import { mountPlayer } from './player.js';
 import { playable, nextVideo, pickSimilarStream, findNextEpisode } from './episodes.js';
 import { t, lang, LANGS, setLang, applyStaticTranslations, formatDate } from './i18n.js';
 import { displayName, requestTitles, onTitles } from './titles.js';
-import { isHeavy, heavyOk, hadNoPicture } from './codecs.js';
+import { showsOnlySound } from './codecs.js';
 import { requireLogin } from './auth.js';
 import { chooseProfile, startLibrarySync } from './profiles.js';
 import { pullAccountAddons, watchAddonChanges } from './addon-sync.js';
@@ -517,7 +517,7 @@ function renderEpisodes(d, libItem) {
 
 // Fonte que provavelmente toca só o som aqui (HEVC/x265, 10 bits, 4K… num navegador que não
 // mostra isso, ou que já deu tela preta neste aparelho).
-const soundOnly = (s, serverOnline) => hadNoPicture(s) || (isHeavy(s) && !heavyOk(serverOnline));
+const soundOnly = showsOnlySound;
 /** Põe por último o que provavelmente fica só no som; na TV também some com o que não toca. */
 function tvOrder(list, serverOnline) {
     const ok = isTv ? list.filter((s) => playable(streamKind(s), serverOnline)) : list;
@@ -760,6 +760,7 @@ function showInstallHelp(kind) {
         info = await (await fetch('/app-info.json', { cache: 'no-store' })).json();
     } catch { /* servidor sem essa rota */ }
     if (info?.dlna) document.body.classList.add('has-dlna'); // servidor local pode enviar para TV
+    if (info?.transcode) document.body.classList.add('has-transcode'); // servidor local converte HEVC/4K para tocar aqui
     if (info?.desktop) {
         document.body.classList.add('is-desktop');
         const beat = () => fetch('/heartbeat', { cache: 'no-store' }).catch(() => {});
