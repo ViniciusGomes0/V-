@@ -115,7 +115,7 @@ export function setupControls({ player, video, flash, onBack }) {
     on(video, 'playing', () => keepAwake(true));
     ['pause', 'ended', 'emptied'].forEach((ev) => on(video, ev, () => keepAwake(false)));
     cleanups.push(() => keepAwake(false));
-    on(video, 'waiting', () => player.classList.add('is-loading'));
+    ['waiting', 'loadstart'].forEach((ev) => on(video, ev, () => player.classList.add('is-loading')));
     ['playing', 'canplay', 'seeked', 'pause'].forEach((ev) => on(video, ev, () => player.classList.remove('is-loading')));
 
     // Clique no vídeo: play/pause. Duplo clique: tela cheia (sem pausar no meio).
@@ -217,9 +217,11 @@ export function setupControls({ player, video, flash, onBack }) {
     on(speed, 'change', () => { video.playbackRate = parseFloat(speed.value); flash(t('pc.speedFlash', { x: speed.selectedOptions[0].textContent })); });
 
     // ---------- tela cheia ----------
+    // Quem fica em tela cheia é a página, não o player: ao passar para o próximo episódio (ou
+    // trocar de fonte) o player é refeito, e a tela cheia ia embora junto.
     function toggleFullscreen() {
         if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-        else (player.requestFullscreen?.() || video.webkitEnterFullscreen?.())?.catch?.(() => {});
+        else (document.documentElement.requestFullscreen?.() || video.webkitEnterFullscreen?.())?.catch?.(() => {});
     }
     const syncFullscreen = () => {
         const fs = !!document.fullscreenElement;
@@ -327,6 +329,9 @@ export function setupControls({ player, video, flash, onBack }) {
             return true;
         }
         if (k === 'Escape' || k === 'GoBack' || k === 'BrowserBack' || k === 'Backspace') {
+            // Cartão "Próximo episódio" aberto: Voltar só fecha o cartão e continua nos créditos.
+            const card = player.querySelector('.up-next:not([hidden])');
+            if (card) { card.querySelector('.up-next-close').click(); return true; }
             if (!idle && !video.paused && !video.ended && video.currentSrc) { hideNow(); return true; }
             onBack();
             return true;
@@ -369,6 +374,8 @@ export function setupControls({ player, video, flash, onBack }) {
         clearTimeout(idleTimer);
         clearTimeout(clickTimer);
         cleanups.forEach((fn) => fn());
-        if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+        setTimeout(() => {
+            if (document.fullscreenElement && !document.body.classList.contains('is-player')) document.exitFullscreen().catch(() => {});
+        }, 0);
     };
 }

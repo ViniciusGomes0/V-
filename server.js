@@ -15,7 +15,7 @@ const path = require('path');
 const os = require('os');
 const { spawn, execFileSync } = require('child_process');
 
-const APP_VERSION = '1.1.9';
+const APP_VERSION = '1.2.0';
 const ADDON_PREFIX = '/addon';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DIST_EXE = path.join(__dirname, 'dist', 'VPlus.exe');
@@ -198,6 +198,7 @@ function handleRequest(req, res) {
                 version: APP_VERSION,
                 webVersion: activeWeb ? activeWeb.commit.slice(0, 7) : 'embutida',
                 dlna: process.platform === 'win32', // envio para TV disponível neste servidor
+                bridge: process.platform === 'win32', // lê a fonte uma vez só para player, conversor e TV (/src/*)
                 transcode: process.platform === 'win32', // converte HEVC/10 bits/4K para tocar aqui (/play/*)
                 desktop: IS_DESKTOP,
                 ...(IS_DESKTOP ? { deviceId: getDesktopDeviceId() } : {}),
@@ -215,6 +216,7 @@ function handleRequest(req, res) {
             res.writeHead(204);
             return res.end();
         }
+        if (urlPath.startsWith('/src/')) return handleSourceRoute(urlPath, req, res); // vídeo pela ponte local
         if (urlPath.startsWith('/tv/')) return handleTvRoute(urlPath, req, res); // TV por DLNA (só no PC)
         if (urlPath.startsWith('/play/')) return handlePlayRoute(urlPath, req, res); // conversão para tocar aqui
         if (IS_DESKTOP && urlPath === '/update/status') return sendJSON(res, 200, publicUpdateState());
@@ -261,6 +263,7 @@ const IDLE_EXIT_MS = 3 * 60 * 1000;
 const RUNNING_INSTALLED = path.resolve(process.execPath).toLowerCase() === path.resolve(INSTALLED_EXE).toLowerCase();
 
 let appServer = null;
+let devServer = null;
 let appWindow = null;
 
 // ID fixo deste PC para o login por código. A página guarda o dela no localStorage, que é
@@ -443,6 +446,14 @@ function validWebBuild(entry) {
 /** Na abertura do app: aplica a atualização pendente e carrega a versão ativa. */
 function loadWebState() {
     const state = readState();
+    // App de versão nova: o site embutido nele é o mais novo. O baixado pela versão anterior
+    // ficava na frente e o app novo abria com as telas velhas.
+    if (state.appVersion !== APP_VERSION) {
+        delete state.active;
+        delete state.pending;
+        state.appVersion = APP_VERSION;
+        writeState(state);
+    }
     if (state.pending) {
         const pending = validWebBuild(state.pending);
         if (pending) {
@@ -674,11 +685,10 @@ const SSDP_PORT = 1900;
 
 const dlna = {
     ffmpeg: { status: fs.existsSync(FFMPEG_EXE) ? 'ready' : 'missing', progress: 0, error: null },
-    devices: new Map(), // id → { id, name, model, ip, location, avTransport, rendering }
+    devices: new Map(), // id → { id, name, model, ip, location, avTransport, connection }
     session: null, // { device, url, start, title, token, state, error, mode }
     mediaServer: null,
-    mediaHost: null,
-    ffmpegProc: null
+    mediaHost: null
 };
 
 const dlnaLog = (...a) => (IS_DESKTOP ? log('[tv]', ...a) : console.log('[tv]', ...a));
@@ -696,10 +706,12 @@ const xmlEscape = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').
 /** Procura TVs (MediaRenderer) na rede local. */
 async function discoverRenderers(timeoutMs = 3500) {
     const locations = new Map(); // location → ip de quem respondeu
-    const msg = Buffer.from([
+    // Nem toda TV responde à mesma pergunta: algumas só se anunciam pela versão nova do
+    // MediaRenderer ou pelo serviço de reprodução.
+    const msgs = ['device:MediaRenderer:1', 'device:MediaRenderer:2', 'device:MediaRenderer:3', 'service:AVTransport:1'].map((st) => Buffer.from([
         'M-SEARCH * HTTP/1.1', `HOST: ${SSDP_ADDR}:${SSDP_PORT}`, 'MAN: "ssdp:discover"', 'MX: 2',
-        'ST: urn:schemas-upnp-org:device:MediaRenderer:1', '', ''
-    ].join('\r\n'));
+        `ST: urn:schemas-upnp-org:${st}`, '', ''
+    ].join('\r\n')));
     // Um socket por placa de rede: com VPN (Radmin, Hamachi...) ou Hyper-V/WSL instalados,
     // o Windows manda o multicast só pela interface "padrão", que muitas vezes não é a
     // da rede da TV. Amarrando cada socket a um IP, a busca sai por todas.
@@ -715,7 +727,7 @@ async function discoverRenderers(timeoutMs = 3500) {
         sock.on('error', () => { try { sock.close(); } catch { /* já fechado */ } resolve(); });
         const onBound = () => {
             if (ifaceIp) { try { sock.setMulticastInterface(ifaceIp); } catch { /* ignora */ } }
-            const send = () => { try { sock.send(msg, SSDP_PORT, SSDP_ADDR, () => {}); } catch { /* fechado */ } };
+            const send = () => { try { msgs.forEach((msg) => sock.send(msg, SSDP_PORT, SSDP_ADDR, () => {})); } catch { /* fechado */ } };
             send();
             setTimeout(send, 400);
             setTimeout(send, 1200);
@@ -734,7 +746,7 @@ async function discoverRenderers(timeoutMs = 3500) {
             const services = [...xml.matchAll(/<(?:\w+:)?service>([\s\S]*?)<\/(?:\w+:)?service>/gi)].map((m) => m[1]);
             const control = (kind) => {
                 const svc = services.find((s) => xmlText(s, 'serviceType').includes(`:${kind}:`));
-                return svc ? new URL(xmlText(svc, 'controlURL'), base).toString() : null;
+                return svc ? { url: new URL(xmlText(svc, 'controlURL'), base).toString(), type: xmlText(svc, 'serviceType') } : null;
             };
             const avTransport = control('AVTransport');
             if (!avTransport) return;
@@ -746,26 +758,27 @@ async function discoverRenderers(timeoutMs = 3500) {
                 name: xmlText(xml, 'friendlyName') || ip,
                 model: [xmlText(xml, 'manufacturer'), xmlText(xml, 'modelName')].filter(Boolean).join(' '),
                 avTransport,
-                rendering: control('RenderingControl')
+                connection: control('ConnectionManager')
             };
             dlna.devices.set(id, device);
-            found.push(device);
+            if (!found.some((d) => d.id === id)) found.push(device); // a mesma TV pode responder por dois endereços
         } catch { /* aparelho que não respondeu direito */ }
     }));
     dlnaLog(`descoberta: ${found.length} TV(s)`, found.map((d) => `${d.name} (${d.ip})`).join(', '));
     return found;
 }
 
-async function soap(controlUrl, service, action, args = {}) {
+/** service: { url, type } como a TV descreveu (o número da versão do serviço muda entre modelos). */
+async function soap(service, action, args = {}, timeoutMs = 8000) {
     const body = `<?xml version="1.0" encoding="utf-8"?>
 <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
-<s:Body><u:${action} xmlns:u="urn:schemas-upnp-org:service:${service}:1">${Object.entries(args).map(([k, v]) => `<${k}>${xmlEscape(v)}</${k}>`).join('')}</u:${action}></s:Body>
+<s:Body><u:${action} xmlns:u="${xmlEscape(service.type)}">${Object.entries(args).map(([k, v]) => `<${k}>${xmlEscape(v)}</${k}>`).join('')}</u:${action}></s:Body>
 </s:Envelope>`;
-    const resp = await fetch(controlUrl, {
+    const resp = await fetch(service.url, {
         method: 'POST',
-        headers: { 'Content-Type': 'text/xml; charset="utf-8"', SOAPACTION: `"urn:schemas-upnp-org:service:${service}:1#${action}"` },
+        headers: { 'Content-Type': 'text/xml; charset="utf-8"', SOAPACTION: `"${service.type}#${action}"` },
         body,
-        signal: AbortSignal.timeout(8000)
+        signal: AbortSignal.timeout(timeoutMs)
     });
     const text = await resp.text();
     if (!resp.ok) {
@@ -773,6 +786,17 @@ async function soap(controlUrl, service, action, args = {}) {
         throw new Error(`${action}: TV respondeu ${resp.status}${code ? ' (UPnP ' + code + ')' : ''} ${xmlText(text, 'errorDescription')}`.trim());
     }
     return text;
+}
+const avt = (device, action, args = {}, timeoutMs) => soap(device.avTransport, action, { InstanceID: 0, ...args }, timeoutMs);
+
+/** Nome do formato MPEG-TS que esta TV aceita (Samsung/LG: video/mpeg; Sony e outras: o nome do DLNA). */
+async function tvMime(device) {
+    if (device.mime) return device.mime;
+    let sink = '';
+    if (device.connection) sink = xmlText(await soap(device.connection, 'GetProtocolInfo', {}, 4000).catch(() => ''), 'Sink').toLowerCase();
+    const known = ['video/mpeg', 'video/vnd.dlna.mpeg-tts', 'video/mp2t'];
+    device.mime = known.find((m) => sink.includes(`:${m}:`)) || known[0];
+    return device.mime;
 }
 
 // ---------- ffmpeg ----------
@@ -824,22 +848,27 @@ async function ensureFfmpeg() {
 
 const FFMPEG_INPUT_ARGS = ['-hide_banner', '-nostdin', '-protocol_whitelist', 'http,https,tcp,tls,crypto', '-user_agent', 'Mozilla/5.0 VPlus'];
 
-/** Descobre o codec do vídeo para decidir entre copiar ou converter. */
-function probe(url) {
+/** Descobre os codecs para decidir entre tocar direto, copiar ou converter. onProc recebe o processo (para cancelar). */
+function probe(url, onProc = () => {}) {
     return new Promise((resolve) => {
         const p = spawn(FFMPEG_EXE, [...FFMPEG_INPUT_ARGS, '-i', url], { windowsHide: true });
+        onProc(p);
         let err = '';
-        p.stderr.on('data', (d) => { if (err.length < 20000) err += d; });
-        const timer = setTimeout(() => p.kill(), 20000);
+        p.stderr.on('data', (d) => { if (err.length < 40000) err += d; });
+        // Host lento leva ~7 s por pedido e o índice do arquivo pode exigir três: 20 s era pouco
+        // e o vídeo acabava dado como "ilegível".
+        const timer = setTimeout(() => p.kill(), 60000);
         p.on('close', () => {
             clearTimeout(timer);
-            const line = (/Stream #[^\n]*Video: [^\n]*/.exec(err) || [''])[0];
+            // Capa embutida (mjpeg/png "attached pic") não é o vídeo.
+            const line = (err.match(/Stream #[^\n]*Video: [^\n]*/g) || []).find((l) => !/attached pic/.test(l)) || '';
             const codec = /Video: (\w+)/.exec(line)?.[1];
             const size = /, (\d{2,5})x(\d{2,5})/.exec(line);
-            const pix = /\b(yuv[0-9a-z]+|nv12|p010le)\b/.exec(line)?.[1] || '';
+            const pix = /\b(yuvj?[0-9]+p?[0-9a-z]*|nv12|p010le)\b/.exec(line)?.[1] || '';
+            const audio = /Stream #[^\n]*Audio: (\w+)/.exec(err)?.[1] || '';
             const d = /Duration: (\d+):(\d\d):(\d\d(?:\.\d+)?)/.exec(err);
             const duration = d ? Number(d[1]) * 3600 + Number(d[2]) * 60 + Number(d[3]) : 0;
-            resolve(codec && size ? { codec, pix, width: Number(size[1]), height: Number(size[2]), duration } : null);
+            resolve(codec && size ? { codec, pix, audio, width: Number(size[1]), height: Number(size[2]), duration } : null);
         });
         p.on('error', () => { clearTimeout(timer); resolve(null); });
     });
@@ -873,7 +902,6 @@ function localIpFor(tvIp) {
 }
 
 const DLNA_HEADERS = {
-    'Content-Type': 'video/mpeg',
     'transferMode.dlna.org': 'Streaming',
     'contentFeatures.dlna.org': 'DLNA.ORG_OP=00;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01700000000000000000000000000000',
     'Cache-Control': 'no-store',
@@ -884,17 +912,20 @@ const TV_CACHE_DIR = path.join(TOOLS_DIR, '..', 'tvcache');
 // Chama a TV só com folga: a Samsung trava e mostra "Verificação de rede" quando o vídeo
 // para de chegar. Com ~30 s prontos, uma fonte que oscila não chega a esvaziar a TV.
 const READY_SECONDS = 30;
+const READY_FAST_SECONDS = 12; // fonte bem mais rápida que o filme: não precisa esperar os 30 s
+const READY_FAST_SPEED = 1.8;
+const TV_AHEAD_BYTES = 800 * 1024 * 1024; // convertido e ainda não enviado: acima disso o conversor espera
 const READY_BYTES = 24 * 1024 * 1024; // se o ffmpeg não informar o tempo, usa o tamanho
 const READY_MIN_BYTES = 2 * 1024 * 1024; // no limite de tempo, chama a TV mesmo assim se houver isto
 const READY_TIMEOUT_MS = 120 * 1000;
 
 function stopFfmpeg(session = dlna.session) {
-    const proc = session?.proc || dlna.ffmpegProc;
-    if (proc) {
-        try { proc.kill(); } catch { /* já saiu */ }
+    if (!session) return;
+    for (const proc of [session.proc, session.probeProc]) {
+        if (proc) { try { proc.kill(); } catch { /* já saiu */ } }
     }
-    dlna.ffmpegProc = null;
-    if (session) session.proc = null;
+    session.proc = null;
+    session.probeProc = null;
 }
 
 function cleanupSessionFile(session) {
@@ -915,10 +946,11 @@ function startTranscode(session) {
     session.samples = []; // [{ t, out }] dos últimos ~30 s: velocidade atual da fonte
     session.rate = null;  // segundos de filme por segundo, medidos em >= 20 s (não a média desde o início)
     session.done = false;
+    session.sent = 0; // até onde a TV já leu
     const out = fs.createWriteStream(session.file);
     const proc = spawn(FFMPEG_EXE, ffmpegArgs(session), { windowsHide: true });
     session.proc = proc;
-    dlna.ffmpegProc = proc;
+    proc.on('error', (e) => { session.error = e.message; });
     let err = '';
     let partial = '';
     proc.stderr.on('data', (d) => {
@@ -940,10 +972,26 @@ function startTranscode(session) {
         }
     });
     proc.stdout.on('data', (chunk) => {
-        if (!out.write(chunk)) { proc.stdout.pause(); out.once('drain', () => proc.stdout.resume()); }
         session.bytes += chunk.length;
+        if (!out.write(chunk)) { proc.stdout.pause(); out.once('drain', () => { if (!session.resting) proc.stdout.resume(); }); }
+        // Bem à frente da TV: descansa (poupa disco e a fonte) e zera a medida de velocidade,
+        // que senão acusaria "fonte lenta" sem ela ser.
+        if (session.bytes - session.sent > TV_AHEAD_BYTES && !session.resting) {
+            session.resting = true;
+            proc.stdout.pause();
+            const timer = setInterval(() => {
+                session.samples = [];
+                session.rate = null;
+                if (!session.stopped && session.bytes - session.sent > TV_AHEAD_BYTES / 2) return;
+                clearInterval(timer);
+                session.resting = false;
+                proc.stdout.resume();
+            }, 1000);
+        }
     });
     proc.on('close', (code) => {
+        // O filme parou no meio (fonte caiu) não é "terminou": a janela avisa ou troca de fonte.
+        if (!session.stopped && session.duration && session.start + session.outSec < session.duration - 60) session.cut = true;
         out.end(() => { session.done = true; });
         if (session.proc === proc) session.proc = null;
         if (code && err && !session.stopped) { session.error = err.trim().split('\n').pop(); dlnaLog('ffmpeg:', session.error); }
@@ -956,7 +1004,8 @@ function waitForBuffer(session) {
         const t0 = Date.now();
         const tick = () => {
             if (session.stopped) return reject(new Error('cancelado'));
-            if (session.outSec >= READY_SECONDS || (!session.outSec && session.bytes >= READY_BYTES) || (session.done && session.bytes > 0)) return resolve();
+            const fast = session.outSec >= READY_FAST_SECONDS && session.speed >= READY_FAST_SPEED;
+            if (fast || session.outSec >= READY_SECONDS || (!session.outSec && session.bytes >= READY_BYTES) || (session.done && session.bytes > 0)) return resolve();
             if (session.done) return reject(new Error(session.error || 'o conversor não gerou vídeo'));
             if (Date.now() - t0 > READY_TIMEOUT_MS) {
                 if (session.bytes >= READY_MIN_BYTES) return resolve(); // fonte lenta: vai, mas o painel avisa
@@ -985,6 +1034,7 @@ function streamGrowingFile(session, req, res) {
         fs.read(fd, buf, 0, len, offset, (err, n) => {
             if (err || closed) return res.end();
             offset += n;
+            session.sent = Math.max(session.sent, offset);
             if (res.write(buf.subarray(0, n))) setImmediate(pump);
             else res.once('drain', pump);
         });
@@ -1009,7 +1059,8 @@ async function ensureMediaServer(tvIp) {
             res.writeHead(404);
             return res.end();
         }
-        res.writeHead(200, DLNA_HEADERS);
+        s.lastAskAt = Date.now();
+        res.writeHead(200, { 'Content-Type': s.mime, ...DLNA_HEADERS });
         if (req.method === 'HEAD') return res.end();
         streamGrowingFile(s, req, res);
     });
@@ -1022,36 +1073,73 @@ async function ensureMediaServer(tvIp) {
 }
 
 // ---------- ações ----------
-async function dlnaPlay({ deviceId, url, start = 0, title = 'V+', id = '' }) {
+async function dlnaPlay({ deviceId, url, start = 0, title = 'V+', id = '', key = '' }) {
     const device = dlna.devices.get(deviceId);
     if (!device) throw new Error('TV não encontrada; procure de novo');
     const u = new URL(url);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('só streams http(s) podem ir para a TV');
-    if (dlna.session) await dlnaStop().catch(() => {});
-    // A janela do PC para de converter o mesmo filme: senão são duas cópias puxando da
-    // mesma fonte e a da TV fica sem banda. Se voltar a assistir no PC, recomeça sozinha.
-    if (play?.proc) { try { play.proc.kill(); } catch { /* já saiu */ } play.proc = null; }
-    const session = { id: String(id).slice(0, 32), device, url: u.toString(), start: Math.max(0, Number(start) || 0), title: String(title).slice(0, 120), token: crypto.randomBytes(16).toString('hex'), state: 'preparing', error: null, mode: null, bytes: 0 };
+    const session = {
+        id: String(id).slice(0, 32), key: String(key).slice(0, 200), device, url: u.toString(), start: Math.max(0, Number(start) || 0), title: String(title).slice(0, 120),
+        token: crypto.randomBytes(16).toString('hex'), state: 'preparing', error: null, mode: null, bytes: 0, outSec: 0, duration: 0, lastPos: null, startedAt: 0
+    };
+    // O novo envio assume na hora. (Antes o anterior era encerrado primeiro: vários cliques
+    // seguidos passavam juntos por aqui e dezenas de conversões disputavam a mesma fonte.)
+    const prev = dlna.session;
     dlna.session = session;
+    if (prev) {
+        prev.stopped = true;
+        stopFfmpeg(prev);
+        setTimeout(() => cleanupSessionFile(prev), 2000);
+    }
+    // A janela do PC para de converter o mesmo filme. Se voltar a assistir no PC, recomeça sozinha.
+    if (play?.proc) { try { play.proc.kill(); } catch { /* já saiu */ } play.proc = null; }
+    const check = () => { if (session.stopped) throw new Error('cancelado'); };
     try {
         await ensureFfmpeg();
-        const info = await probe(session.url);
-        session.mode = info && info.codec === 'h264' && info.height <= 1080 && (!info.pix || info.pix === 'yuv420p') ? 'copy' : 'transcode';
-        dlnaLog('vídeo:', info ? `${info.codec} ${info.pix} ${info.width}x${info.height}` : 'desconhecido', '→', session.mode);
-        if (session.stopped) return;
+        check();
+        const { source, input } = await inputFor(session.url);
+        check();
+        session.url = input;
+        const [info, mime] = await Promise.all([sourceInfo(source), tvMime(device)]);
+        check();
+        if (!info) throw new Error('não consegui ler este vídeo; escolha outra fonte');
+        session.mime = mime;
+        session.duration = info.duration;
+        session.mode = info.codec === 'h264' && info.width <= 1920 && info.height <= 1088 && (!info.pix || info.pix === 'yuv420p') ? 'copy' : 'transcode';
+        dlnaLog('vídeo:', `${info.codec} ${info.pix} ${info.width}x${info.height}`, '→', session.mode, mime);
         startTranscode(session);
         await ensureMediaServer(device.ip);
         await waitForBuffer(session);
+        check();
         dlnaLog(`buffer pronto (${Math.round(session.outSec)} s, ${Math.round(session.bytes / 1024)} KB, ${session.speed ?? '?'}x), chamando a TV`);
         const mediaUrl = `http://${dlna.mediaHost}:${dlna.mediaServer.address().port}/tv/${session.token}/video.ts`;
-        const meta = `<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="0" parentID="-1" restricted="1"><dc:title>${xmlEscape(session.title)}</dc:title><upnp:class>object.item.videoItem.movie</upnp:class><res protocolInfo="http-get:*:video/mpeg:${DLNA_HEADERS['contentFeatures.dlna.org']}">${xmlEscape(mediaUrl)}</res></item></DIDL-Lite>`;
-        await soap(device.avTransport, 'AVTransport', 'Stop', { InstanceID: 0 }).catch(() => {});
-        await soap(device.avTransport, 'AVTransport', 'SetAVTransportURI', { InstanceID: 0, CurrentURI: mediaUrl, CurrentURIMetaData: meta });
-        await soap(device.avTransport, 'AVTransport', 'Play', { InstanceID: 0, Speed: 1 });
-        if (dlna.session === session) session.state = 'playing';
+        const meta = `<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="0" parentID="-1" restricted="1"><dc:title>${xmlEscape(session.title)}</dc:title><upnp:class>object.item.videoItem.movie</upnp:class><res protocolInfo="http-get:*:${mime}:${DLNA_HEADERS['contentFeatures.dlna.org']}">${xmlEscape(mediaUrl)}</res></item></DIDL-Lite>`;
+        await avt(device, 'Stop').catch(() => {});
+        check();
+        try {
+            await avt(device, 'SetAVTransportURI', { CurrentURI: mediaUrl, CurrentURIMetaData: meta }, 15000);
+        } catch (e) {
+            // TV ainda saindo do vídeo anterior, ou que recusa a descrição: tenta de novo sem ela.
+            dlnaLog('a TV recusou, tentando sem descrição:', e.message);
+            await sleep(1500);
+            check();
+            await avt(device, 'SetAVTransportURI', { CurrentURI: mediaUrl, CurrentURIMetaData: '' }, 15000);
+        }
+        check();
+        await avt(device, 'Play', { Speed: 1 }, 15000).catch(async (e) => {
+            // "Transition not available": a TV ainda está abrindo o vídeo.
+            dlnaLog('Play recusado, tentando de novo:', e.message);
+            await sleep(2000);
+            check();
+            await avt(device, 'Play', { Speed: 1 }, 15000);
+        });
+        check();
+        session.state = 'playing';
+        session.startedAt = Date.now();
         dlnaLog(`enviado para ${device.name}`);
     } catch (e) {
-        if (dlna.session === session) { session.state = 'error'; session.error = e.message; stopFfmpeg(session); }
+        stopFfmpeg(session);
+        if (dlna.session === session) { session.state = 'error'; session.error = e.message; }
         throw e;
     }
 }
@@ -1059,8 +1147,8 @@ async function dlnaPlay({ deviceId, url, start = 0, title = 'V+', id = '' }) {
 async function dlnaControl(action) {
     const s = dlna.session;
     if (!s) return;
-    if (action === 'pause') { await soap(s.device.avTransport, 'AVTransport', 'Pause', { InstanceID: 0 }); s.state = 'paused'; }
-    if (action === 'resume') { await soap(s.device.avTransport, 'AVTransport', 'Play', { InstanceID: 0, Speed: 1 }); s.state = 'playing'; }
+    if (action === 'pause') { await avt(s.device, 'Pause'); s.state = 'paused'; }
+    if (action === 'resume') { await avt(s.device, 'Play', { Speed: 1 }); s.state = 'playing'; }
 }
 
 async function dlnaStop() {
@@ -1069,7 +1157,7 @@ async function dlnaStop() {
     if (s) s.stopped = true;
     stopFfmpeg(s);
     if (s) {
-        await soap(s.device.avTransport, 'AVTransport', 'Stop', { InstanceID: 0 }).catch(() => {});
+        await avt(s.device, 'Stop').catch(() => {});
         setTimeout(() => cleanupSessionFile(s), 2000);
     }
 }
@@ -1077,23 +1165,47 @@ async function dlnaStop() {
 // Arquivos temporários de envios anteriores (app fechado no meio).
 fs.rm(TV_CACHE_DIR, { recursive: true, force: true }, () => {});
 
+/**
+ * Pergunta à TV onde o filme está e se ele ainda toca. Percebe o que acontece fora daqui:
+ * pausou/parou pelo controle da TV, ou o filme acabou.
+ */
 async function dlnaPosition() {
     const s = dlna.session;
-    if (!s || s.state !== 'playing') return null;
-    try {
-        const xml = await soap(s.device.avTransport, 'AVTransport', 'GetPositionInfo', { InstanceID: 0 });
-        const rel = xmlText(xml, 'RelTime').split(':').map(Number);
-        return rel.length === 3 && rel.every(isFinite) ? s.start + rel[0] * 3600 + rel[1] * 60 + rel[2] : null;
-    } catch {
-        return null;
+    if (!s || (s.state !== 'playing' && s.state !== 'paused')) return s?.lastPos ?? null;
+    const [posXml, stateXml] = await Promise.all([
+        avt(s.device, 'GetPositionInfo', {}, 4000).catch(() => ''),
+        avt(s.device, 'GetTransportInfo', {}, 4000).catch(() => '')
+    ]);
+    if (dlna.session !== s || (s.state !== 'playing' && s.state !== 'paused')) return s.lastPos;
+    const tv = xmlText(stateXml, 'CurrentTransportState').toUpperCase();
+    const rel = xmlText(posXml, 'RelTime').split(':').map(Number);
+    const at = rel.length === 3 && rel.every(isFinite) ? rel[0] * 3600 + rel[1] * 60 + rel[2] : 0;
+    // Logo depois da troca, a TV ainda informa o tempo do vídeo anterior: adiantado demais para ser deste.
+    if (!s.started && at > (Date.now() - s.startedAt) / 1000 + 20) return s.lastPos;
+    if (at > 0 && tv !== 'STOPPED') { s.lastPos = s.start + at; s.started = true; }
+    if (tv === 'PAUSED_PLAYBACK') s.state = 'paused';
+    else if (tv === 'PLAYING') s.state = 'playing';
+    else if ((tv === 'STOPPED' || tv === 'NO_MEDIA_PRESENT') && s.started && Date.now() - s.startedAt > 8000) {
+        // Duas leituras seguidas: algumas TVs passam por "STOPPED" ao trocar de estado.
+        s.stoppedReads = (s.stoppedReads || 0) + 1;
+        if (s.stoppedReads >= 2) {
+            const finished = s.duration > 0 && s.lastPos >= s.duration - Math.max(45, s.duration * 0.03);
+            s.state = finished ? 'ended' : 'stopped';
+            dlnaLog(finished ? 'o filme acabou na TV' : `a TV parou em ${Math.round(s.lastPos)} s`);
+            stopFfmpeg(s);
+        }
+        return s.lastPos;
     }
+    s.stoppedReads = 0;
+    return s.lastPos;
 }
 
 async function dlnaStatus() {
+    const position = await dlnaPosition(); // antes de ler o resto: ela atualiza o estado
     const s = dlna.session;
     return {
         ffmpeg: { status: dlna.ffmpeg.status, progress: dlna.ffmpeg.progress, error: dlna.ffmpeg.error },
-        session: s ? { id: s.id, device: s.device.name, deviceId: s.device.id, rate: s.rate, start: s.start, state: s.state, error: s.error, mode: s.mode, convertedMB: Math.round((s.bytes || 0) / 1048576), readySec: Math.round(s.outSec || 0), needSec: READY_SECONDS, speed: s.speed, done: !!s.done, position: await dlnaPosition() } : null
+        session: s ? { id: s.id, key: s.key, title: s.title, duration: s.duration, cut: !!s.cut, device: s.device.name, deviceId: s.device.id, rate: s.rate, start: s.start, state: s.state, error: s.error, mode: s.mode, convertedMB: Math.round((s.bytes || 0) / 1048576), readySec: Math.round(s.outSec || 0), needSec: READY_SECONDS, speed: s.speed, done: !!s.done, position } : null
     };
 }
 
@@ -1132,6 +1244,355 @@ function handleTvRoute(urlPath, req, res) {
     if (urlPath === '/tv/resume') return done(dlnaControl('resume'));
     if (urlPath === '/tv/stop') return done(dlnaStop());
     return sendJSON(res, 404, { err: 'not found' });
+}
+
+// ---------------------------------------------------------------------------
+// Ponte com a fonte do vídeo (/src/*).
+//
+// Muitos hosts levam 4–7 s para responder a CADA pedido e dividem a banda entre conexões.
+// Antes o player, o conversor e a TV abriam cada um as suas (mais as da "corrida" entre
+// fontes): o filme demorava a começar, travava ou ficava trocando de fonte sem parar.
+// Agora todos leem daqui: uma conexão só com o host, com os pedaços guardados na memória,
+// leitura adiantada e reconexão automática no ponto exato em que caiu.
+// ---------------------------------------------------------------------------
+const SRC_CHUNK = 1024 * 1024;
+const SRC_AHEAD = 80;               // MB lidos à frente de quem está assistindo
+const SRC_IDLE_AHEAD = 8;           // sem ninguém lendo: só o começo, para já sair tocando
+const SRC_IDLE_MIN = 2;            // …e só isto enquanto alguém precisa da internet para assistir
+const SRC_COMFORT = 16;             // MB de folga: daí em diante sobra internet para o resto
+const SRC_MAX_CHUNKS = 192;         // MB na memória por fonte
+const SRC_NEAR = 6;                 // conexão a até 6 MB do pedido: esperar é mais rápido que abrir outra
+const SRC_MAX_FETCHERS = 3;
+const SRC_MAX = 4;                  // fontes abertas ao mesmo tempo
+const SRC_OPEN_TIMEOUT_MS = 20 * 1000;
+const SRC_STALL_MS = 15 * 1000;     // conexão muda: abre outra
+const SRC_RETRIES = 5;
+const SRC_KEEP_MS = 5 * 60 * 1000;
+const sources = new Map(); // id → fonte
+const sourcesByKey = new Map(); // url + cabeçalhos → fonte
+
+const srcLog = (...a) => (IS_DESKTOP ? log('[fonte]', ...a) : console.log('[fonte]', ...a));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Erro definitivo (404, página no lugar do vídeo…): não adianta tentar de outro jeito. */
+const deadError = (message) => Object.assign(new Error(message), { dead: true });
+
+function cleanHeaders(input) {
+    const out = {};
+    for (const [k, v] of Object.entries(input && typeof input === 'object' ? input : {})) {
+        if (!/^[A-Za-z0-9-]{1,60}$/.test(k) || typeof v !== 'string' || v.length > 4096 || /[\r\n]/.test(v)) continue;
+        if (/^(host|range|connection|content-length|transfer-encoding|accept-encoding)$/i.test(k)) continue;
+        out[k.toLowerCase()] = v;
+    }
+    return out;
+}
+
+/** GET com Range. Usa o endereço final já conhecido (pula o redirecionamento, que também demora). */
+async function fetchRange(s, start, ctrl) {
+    const get = async (url) => {
+        const timer = setTimeout(() => ctrl.abort(new Error('a fonte não respondeu')), SRC_OPEN_TIMEOUT_MS);
+        try {
+            return await fetch(url, { headers: { ...s.headers, range: `bytes=${start}-`, 'accept-encoding': 'identity' }, signal: ctrl.signal });
+        } finally {
+            clearTimeout(timer);
+        }
+    };
+    if (s.finalUrl && s.finalUrl !== s.url) {
+        const resp = await get(s.finalUrl).catch((e) => { if (ctrl.signal.aborted) throw e; return null; });
+        if (resp?.status === 206) return resp;
+        resp?.body?.cancel().catch(() => {});
+        s.finalUrl = null; // endereço temporário venceu: volta ao original
+    }
+    const resp = await get(s.url);
+    if (resp.ok) s.finalUrl = resp.url;
+    return resp;
+}
+
+function wakeSource(s) {
+    const list = s.waiters;
+    s.waiters = [];
+    list.forEach((fn) => fn());
+}
+const sourceChange = (s, ms = 1000) => new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    s.waiters.push(() => { clearTimeout(timer); resolve(); });
+});
+
+const chunkLen = (s, n) => Math.min(SRC_CHUNK, s.size - n * SRC_CHUNK);
+const chunkFull = (s, n) => { const c = s.chunks.get(n); return !!c && c.have >= chunkLen(s, n); };
+
+function evictChunks(s) {
+    if (s.chunks.size <= SRC_MAX_CHUNKS) return;
+    const inUse = (n) => [...s.readers].some((r) => n >= r.n - 2 && n <= r.n + SRC_AHEAD) || [...s.fetchers].some((f) => f.n === n);
+    const old = [...s.chunks].filter(([n]) => !inUse(n)).sort((a, b) => a[1].at - b[1].at);
+    while (s.chunks.size > SRC_MAX_CHUNKS && old.length) s.chunks.delete(old.shift()[0]);
+}
+
+/** Alguém assistindo (aqui ou na TV) com pouca folga: a internet é toda dele. */
+function someoneHungry() {
+    for (const s of sources.values()) {
+        for (const r of s.readers) {
+            let n = r.n;
+            while (n - r.n < SRC_COMFORT && n * SRC_CHUNK < s.size && chunkFull(s, n)) n++;
+            if (n - r.n < SRC_COMFORT && n * SRC_CHUNK < s.size) return true;
+        }
+    }
+    return false;
+}
+
+/** A conexão deve continuar baixando? Só até SRC_AHEAD à frente de alguém. */
+function fetcherWanted(s, f) {
+    const behind = [...s.readers].filter((r) => r.n <= f.n);
+    if (behind.length) return behind.some((r) => f.n - r.n < SRC_AHEAD);
+    const got = f.n - f.first;
+    return got < SRC_IDLE_MIN || (got < SRC_IDLE_AHEAD && !someoneHungry());
+}
+
+function startFetcher(s, n, resp = null, ctrl = new AbortController()) {
+    // Conexões demais: fecha a que ninguém está esperando (ou a mais antiga).
+    if (s.fetchers.size >= SRC_MAX_FETCHERS) {
+        const all = [...s.fetchers];
+        const drop = all.find((f) => ![...s.readers].some((r) => r.n <= f.n && f.n - r.n <= SRC_AHEAD)) || all[0];
+        drop.stop = true;
+        drop.ctrl.abort();
+        s.fetchers.delete(drop);
+    }
+    const f = { n, first: n, ctrl, stop: false };
+    s.fetchers.add(f);
+    runFetcher(s, f, resp).catch((e) => srcLog('erro na leitura:', e.message)).finally(() => { s.fetchers.delete(f); wakeSource(s); });
+    return f;
+}
+
+async function runFetcher(s, f, resp) {
+    let attempts = 0;
+    while (!f.stop && !s.closed && f.n * SRC_CHUNK < s.size && !chunkFull(s, f.n)) {
+        let stall = null;
+        try {
+            const start = f.n * SRC_CHUNK + (s.chunks.get(f.n)?.have || 0);
+            if (!resp) resp = await fetchRange(s, start, f.ctrl);
+            if (resp.status !== 206) { resp.body?.cancel().catch(() => {}); throw new Error(`HTTP ${resp.status}`); }
+            const reader = resp.body.getReader();
+            const kick = () => { clearTimeout(stall); stall = setTimeout(() => f.ctrl.abort(new Error('a fonte parou de mandar dados')), SRC_STALL_MS); };
+            for (;;) {
+                kick();
+                const { done, value } = await reader.read();
+                clearTimeout(stall);
+                if (done) break;
+                attempts = 0;
+                let off = 0;
+                while (off < value.length && f.n * SRC_CHUNK < s.size) {
+                    let c = s.chunks.get(f.n);
+                    if (!c) { c = { buf: Buffer.allocUnsafe(chunkLen(s, f.n)), have: 0, at: Date.now() }; s.chunks.set(f.n, c); }
+                    const len = Math.min(value.length - off, c.buf.length - c.have);
+                    c.buf.set(value.subarray(off, off + len), c.have);
+                    c.have += len;
+                    off += len;
+                    if (c.have < c.buf.length) continue;
+                    c.at = Date.now();
+                    f.n++;
+                    if (chunkFull(s, f.n)) { f.stop = true; break; } // daqui em diante já está na memória
+                }
+                s.error = null;
+                wakeSource(s);
+                evictChunks(s);
+                const idleSince = Date.now();
+                while (!f.stop && !s.closed && !fetcherWanted(s, f)) {
+                    if (Date.now() - idleSince > (f.n - f.first < SRC_IDLE_AHEAD ? 60000 : 20000)) f.stop = true;
+                    else await sourceChange(s);
+                }
+                if (f.stop || s.closed) { reader.cancel().catch(() => {}); return; }
+            }
+        } catch (e) {
+            if (f.stop || s.closed) return;
+            attempts++;
+            if (attempts >= SRC_RETRIES) { s.error = e.message; s.errorAt = Date.now(); srcLog('fonte caiu:', e.message); return; }
+            await sleep(300 * attempts);
+        } finally {
+            clearTimeout(stall);
+        }
+        resp = null;
+        f.ctrl = new AbortController();
+        if (f.stop) return;
+    }
+}
+
+/** MP4 com o índice (moov) no fim do arquivo: já busca o índice, sem esperar o player pedir. */
+async function prefetchMp4Index(s) {
+    const head = s.chunks.get(0);
+    let pos = 0;
+    for (let i = 0; i < 8 && pos + 16 <= head.have; i++) {
+        const type = head.buf.toString('latin1', pos + 4, pos + 8);
+        let size = head.buf.readUInt32BE(pos);
+        if (size === 1) size = Number(head.buf.readBigUInt64BE(pos + 8));
+        if (type === 'moov' || size < 8) return;
+        pos += size;
+        if (type === 'mdat') break;
+    }
+    const n = Math.floor(pos / SRC_CHUNK);
+    if (pos > head.have && pos < s.size && n > SRC_NEAR && !s.chunks.has(n)) startFetcher(s, n);
+}
+
+function closeSource(s) {
+    s.closed = true;
+    s.fetchers.forEach((f) => { f.stop = true; f.ctrl.abort(); });
+    s.chunks.clear();
+    sources.delete(s.id);
+    if (sourcesByKey.get(s.key) === s) sourcesByKey.delete(s.key);
+    wakeSource(s);
+}
+
+/** Abre (ou reaproveita) uma fonte. ranged = false: o host não aceita saltos ou é HLS; usa-se o endereço direto. */
+function openSource(url, headers = {}) {
+    const u = new URL(url);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('só streams http(s)');
+    const key = `${u}\n${JSON.stringify(headers)}`;
+    const old = sourcesByKey.get(key);
+    if (old && !old.closed) { old.lastAt = Date.now(); return old; }
+    const s = {
+        id: crypto.randomBytes(16).toString('hex'), key, url: u.toString(), finalUrl: null, headers: { 'user-agent': 'Mozilla/5.0 VPlus', ...headers },
+        size: 0, type: '', ranged: false, chunks: new Map(), readers: new Set(), fetchers: new Set(), waiters: [],
+        lastAt: Date.now(), error: null, errorAt: 0, closed: false, info: null, ready: null, openCtrl: new AbortController()
+    };
+    sources.set(s.id, s);
+    sourcesByKey.set(key, s);
+    const t0 = Date.now();
+    s.ready = (async () => {
+        const resp = await fetchRange(s, 0, s.openCtrl);
+        const type = (resp.headers.get('content-type') || '').toLowerCase();
+        if (!resp.ok) { resp.body?.cancel().catch(() => {}); throw deadError(`a fonte respondeu HTTP ${resp.status}`); }
+        if (/text\/html|application\/json/.test(type)) { resp.body?.cancel().catch(() => {}); throw deadError('a fonte devolveu uma página, não um vídeo'); }
+        const total = Number(/\/(\d+)\s*$/.exec(resp.headers.get('content-range') || '')?.[1]) || 0;
+        if (resp.status !== 206 || !total || /mpegurl/.test(type) || /\.m3u8$/i.test(u.pathname)) {
+            resp.body?.cancel().catch(() => {});
+            srcLog(`aberta em ${Date.now() - t0} ms (direta)`);
+            return s;
+        }
+        s.ranged = true;
+        s.size = total;
+        startFetcher(s, 0, resp, s.openCtrl);
+        const min = Math.min(64 * 1024, total);
+        while ((s.chunks.get(0)?.have || 0) < min) {
+            if (s.closed) throw new Error('cancelado');
+            if (s.error) throw deadError(s.error);
+            if (Date.now() - t0 > SRC_OPEN_TIMEOUT_MS) throw deadError('a fonte não está mandando o vídeo');
+            await sourceChange(s);
+        }
+        const buf = s.chunks.get(0).buf;
+        if (buf.toString('latin1', 0, 7) === '#EXTM3U') { s.ranged = false; return s; }
+        const isMp4 = buf.toString('latin1', 4, 8) === 'ftyp';
+        s.type = isMp4 ? 'video/mp4' : buf.readUInt32BE(0) === 0x1a45dfa3 ? 'video/x-matroska' : type.startsWith('video/') ? type : 'application/octet-stream';
+        if (isMp4) prefetchMp4Index(s);
+        srcLog(`aberta em ${Date.now() - t0} ms (${Math.round(total / 1048576)} MB, ${s.type})`);
+        return s;
+    })();
+    s.ready.catch((e) => { if (!s.closed) srcLog(`não abriu (${Date.now() - t0} ms):`, e.message); closeSource(s); });
+    // Muitas fontes abertas: fecha as mais antigas que ninguém está lendo.
+    const idle = [...sources.values()].filter((x) => x !== s && !x.readers.size && !x.opening).sort((a, b) => a.lastAt - b.lastAt);
+    while (sources.size > SRC_MAX && idle.length) closeSource(idle.shift());
+    return s;
+}
+
+setInterval(() => {
+    for (const s of [...sources.values()]) if (!s.readers.size && Date.now() - s.lastAt > SRC_KEEP_MS) closeSource(s);
+}, 30000).unref();
+
+/** Espera o pedaço n ter mais de `from` bytes. */
+async function needChunk(s, n, from, reader) {
+    for (;;) {
+        if (reader.closed || s.closed) throw new Error('fechado');
+        const c = s.chunks.get(n);
+        if (c && c.have > from) { c.at = Date.now(); return c; }
+        if (s.error && Date.now() - s.errorAt < 3000) throw new Error(s.error);
+        if (![...s.fetchers].some((f) => !f.stop && f.n <= n && n - f.n <= SRC_NEAR)) startFetcher(s, n);
+        await sourceChange(s);
+    }
+}
+
+async function serveSource(s, req, res) {
+    s.lastAt = Date.now();
+    const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+    let start = 0;
+    let end = s.size - 1;
+    if (m && (m[1] || m[2])) {
+        if (m[1]) { start = Number(m[1]); if (m[2]) end = Math.min(end, Number(m[2])); } else start = Math.max(0, s.size - Number(m[2]));
+    }
+    if (start > end) { res.writeHead(416, { 'Content-Range': `bytes */${s.size}` }); return res.end(); }
+    res.writeHead(m ? 206 : 200, {
+        'Content-Type': s.type, 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1, 'Cache-Control': 'no-store',
+        ...(m ? { 'Content-Range': `bytes ${start}-${end}/${s.size}` } : {})
+    });
+    if (req.method === 'HEAD') return res.end();
+    const reader = { n: Math.floor(start / SRC_CHUNK), closed: false };
+    s.readers.add(reader);
+    let drained = null;
+    res.on('close', () => { reader.closed = true; drained?.(); wakeSource(s); });
+    res.on('drain', () => drained?.());
+    try {
+        let pos = start;
+        while (pos <= end) {
+            const n = Math.floor(pos / SRC_CHUNK);
+            if (reader.n !== n) { reader.n = n; wakeSource(s); }
+            const from = pos - n * SRC_CHUNK;
+            const c = await needChunk(s, n, from, reader);
+            const part = c.buf.subarray(from, Math.min(c.have, from + (end - pos + 1)));
+            pos += part.length;
+            if (!res.write(part)) {
+                await new Promise((r) => { drained = r; if (reader.closed) r(); });
+                drained = null;
+                if (reader.closed) return;
+            }
+        }
+        res.end();
+    } catch {
+        res.destroy(); // o player vê a queda e reage (não finge que o vídeo acabou)
+    } finally {
+        s.readers.delete(reader);
+        s.lastAt = Date.now();
+    }
+}
+
+const localPort = () => (appServer || devServer)?.address()?.port;
+const localSourceUrl = (s) => `http://127.0.0.1:${localPort()}/src/${s.id}`;
+
+/** Endereço que o ffmpeg deve ler: a ponte (se a fonte aceitar) ou o original. */
+async function inputFor(url, headers) {
+    const u = new URL(url);
+    const mine = /^(127\.0\.0\.1|localhost)$/.test(u.hostname) && /^\/src\/([0-9a-f]{32})$/.exec(u.pathname);
+    const s = mine && sources.get(mine[1]) || (mine ? null : openSource(url, headers));
+    if (!s) throw new Error('a fonte já foi fechada; abra o vídeo de novo');
+    await s.ready;
+    s.lastAt = Date.now();
+    return { source: s, input: s.ranged ? localSourceUrl(s) : s.url };
+}
+
+/** Codec, tamanho e duração (lidos uma vez por fonte; quem pedir junto espera o mesmo resultado). */
+function sourceInfo(s) {
+    if (!s.info) {
+        s.info = probe(s.ranged ? localSourceUrl(s) : s.url);
+        s.info.then((r) => { if (!r) s.info = null; });
+    }
+    return s.info;
+}
+
+/** Rotas /src/*: open, {id} (o vídeo) e {id}/info. Só a janela do app. */
+function handleSourceRoute(urlPath, req, res) {
+    if (!sameOriginOnly(req)) return sendJSON(res, 403, { err: 'forbidden' });
+    if (urlPath === '/src/open' && req.method === 'POST') {
+        let s = null;
+        return readJsonBody(req, 64 * 1024).then(async (b) => {
+            s = openSource(b.url, { 'user-agent': String(req.headers['user-agent'] || ''), ...cleanHeaders(b.headers) });
+            s.opening = (s.opening || 0) + 1;
+            // A janela desistiu desta (outra fonte respondeu antes): libera a conexão.
+            res.on('close', () => { s.opening--; if (!res.writableFinished && !s.opening && !s.ranged) { s.openCtrl.abort(); closeSource(s); } });
+            await s.ready;
+            sendJSON(res, 200, { id: s.id, path: s.ranged ? `/src/${s.id}` : null, size: s.size });
+        }).catch((e) => { if (!res.headersSent && !res.destroyed) sendJSON(res, 502, { err: e.message, dead: !!e.dead }); });
+    }
+    const m = /^\/src\/([0-9a-f]{32})(\/info)?$/.exec(urlPath);
+    const s = m && sources.get(m[1]);
+    if (!s || !s.ranged || (req.method !== 'GET' && req.method !== 'HEAD')) return sendJSON(res, 404, { err: 'not found' });
+    if (!m[2]) return serveSource(s, req, res);
+    if (dlna.ffmpeg.status !== 'ready') return sendJSON(res, 200, { info: null });
+    return sourceInfo(s).then((info) => sendJSON(res, 200, { info })).catch(() => sendJSON(res, 200, { info: null }));
 }
 
 // ---------------------------------------------------------------------------
@@ -1252,14 +1713,15 @@ async function startPlay(url) {
     try { u = new URL(url); } catch { throw new Error('endereço do vídeo inválido'); }
     if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('só streams http(s) podem ser convertidos');
     await ensureFfmpeg();
-    const info = await probe(u.toString());
+    const { source, input } = await inputFor(u.toString());
+    const info = await sourceInfo(source);
     if (!info) throw new Error('não consegui ler este vídeo');
     if (!(info.duration > 0)) throw new Error('vídeo sem duração (ao vivo) não é convertido');
     stopPlay(); // um filme por vez: poupa a CPU
     const id = crypto.randomBytes(12).toString('hex');
     const dir = path.join(PLAY_DIR, id);
     fs.mkdirSync(dir, { recursive: true });
-    play = { id, url: u.toString(), duration: info.duration, segs: Math.ceil(info.duration / PLAY_SEG), dir, proc: null, from: 0, lastReq: 0, lastAt: Date.now(), error: null, stopped: false };
+    play = { id, url: input, duration: info.duration, segs: Math.ceil(info.duration / PLAY_SEG), dir, proc: null, from: 0, lastReq: 0, lastAt: Date.now(), error: null, stopped: false };
     playLog('vídeo:', `${info.codec} ${info.pix} ${info.width}x${info.height} ${Math.round(info.duration)}s`, '→ h264');
     return { id, playlist: `/play/${id}/index.m3u8`, codec: info.codec };
 }
@@ -1376,7 +1838,7 @@ if (IS_DESKTOP) {
     process.on('uncaughtException', (e) => { log('erro fatal:', e.stack || e.message); process.exit(1); });
     runDesktop();
 } else {
-    createServer().listen(PORT, process.env.HOST || '127.0.0.1', () => {
+    devServer = createServer().listen(PORT, process.env.HOST || '127.0.0.1', () => {
         console.log(`V+ rodando em http://localhost:${PORT}`);
         console.log(`Addon demo:   http://localhost:${PORT}${ADDON_PREFIX}/manifest.json`);
         console.log(`Instalador:   http://localhost:${PORT}/download/VPlus.exe`);

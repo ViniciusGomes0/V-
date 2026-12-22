@@ -57,17 +57,35 @@ export function markPicture(s) {
     try { localStorage.setItem(HEAVY_GOOD_KEY, '1'); } catch { /* sem armazenamento */ }
 }
 
+/**
+ * Pelos codecs reais do arquivo (lidos pelo app do Windows): precisa converter para tocar aqui?
+ * Evita descobrir do jeito difícil, com segundos de tela preta ou um filme mudo.
+ */
+export function mustConvert(info) {
+    if (!info) return false;
+    const can = (type) => document.createElement('video').canPlayType(type) !== '';
+    const v = info.codec;
+    if (v === 'h264') { if (info.pix && !/^yuvj?420p$/.test(info.pix)) return true; }
+    else if (v === 'hevc') { if (heavyKnownBad() || !can('video/mp4; codecs="hvc1.1.6.L123.B0"')) return true; }
+    else if (v === 'av1') { if (!can('video/mp4; codecs="av01.0.08M.08"')) return true; }
+    else if (v !== 'vp8' && v !== 'vp9') return true; // MPEG-2, MPEG-4 antigo, VC-1…
+    const a = info.audio;
+    if (a === 'ac3') return !can('audio/mp4; codecs="ac-3"');
+    if (a === 'eac3') return !can('audio/mp4; codecs="ec-3"');
+    return /^(dts|truehd|mlp|wmav|wmapro|pcm_bluray)/.test(a || '');
+}
+
 /** Esta fonte já deu tela preta neste aparelho? */
 export const hadNoPicture = (s) => !!keyOf(s) && readList().includes(keyOf(s));
 
 /** Guarda que a fonte deu tela preta (e, se era pesada, que este aparelho não mostra as pesadas). */
-export function markNoPicture(s) {
+export function markNoPicture(s, heavy = isHeavy(s)) {
     const k = keyOf(s);
     if (!k) return;
     try {
         const list = readList().filter((x) => x !== k);
         list.push(k);
         localStorage.setItem(NO_PIC_KEY, JSON.stringify(list.slice(-MAX_REMEMBERED)));
-        if (isHeavy(s)) { localStorage.setItem(HEAVY_BAD_KEY, '1'); localStorage.removeItem(HEAVY_GOOD_KEY); }
+        if (heavy) { localStorage.setItem(HEAVY_BAD_KEY, '1'); localStorage.removeItem(HEAVY_GOOD_KEY); }
     } catch { /* armazenamento cheio/bloqueado: só não lembra */ }
 }

@@ -14,9 +14,12 @@ const post = (path, body) => fetch(path, { method: 'POST', headers: { 'Content-T
 /**
  * onSlow(deviceId, posição): a fonte não acompanha o filme; o player tenta outra (1080p,
  * x264) e a manda para a mesma TV. Devolve false se não houver outra fonte.
+ * mediaKey: id do filme/episódio. O envio só conta como "deste player" se for do mesmo vídeo.
+ * onPosition({ position, duration, playing, deviceId }): onde o filme está na TV.
+ * onEnded(deviceId): acabou na TV; devolve true se o player vai mandar o próximo episódio.
  */
-export function setupTvCast({ player, video, getUrl, title, flash, onCast = () => {}, onCastEnd = () => {}, onSlow = async () => false, canSwitch = true }) {
-    if (!document.body.classList.contains('has-dlna')) return { destroy() {}, send() {} };
+export function setupTvCast({ player, video, getUrl, title, flash, onCast = () => {}, onCastEnd = () => {}, onSlow = async () => false, canSwitch = true, mediaKey = '', onPosition = () => {}, onEnded = () => false }) {
+    if (!document.body.classList.contains('has-dlna')) return { destroy() {}, send() {}, active: () => false };
     const btn = player.querySelector('[data-pc="tv"]');
     btn.hidden = false;
 
@@ -30,6 +33,8 @@ export function setupTvCast({ player, video, getUrl, title, flash, onCast = () =
     let slowHandled = false; // troca de fonte automática: uma vez por player (a nova fonte tem o seu)
     let switchingSource = false;
     let noAlt = !canSwitch; // já trocou de fonte vezes demais seguidas: daqui em diante só avisa
+    let hidden = false; // "Esconder painel": só volta quando a pessoa pedir
+    let active = false; // este vídeo está na TV
     let myId = null; // envio feito por este player: só a velocidade dele conta para trocar de fonte
 
     function render(html) { panel.innerHTML = html; }
@@ -63,10 +68,26 @@ export function setupTvCast({ player, video, getUrl, title, flash, onCast = () =
         // Resposta na hora: sem isso a lista de TVs ficava na tela e cada clique a mais recomeçava o envio.
         panel.hidden = false;
         render(`<h3>${esc(t('tv.title'))}</h3><p class="tv-state">${esc(t('tv.preparing'))}</p><div class="pc-spinner tv-spin"></div>`);
-        const resp = await post('/tv/play', { deviceId: id, url, start, title });
-        myId = (await resp.json().catch(() => ({}))).id || null;
+        hidden = false;
+        active = true;
+        const resp = await post('/tv/play', { deviceId: id, url, start, title, key: mediaKey }).catch(() => null);
+        const body = resp ? await resp.json().catch(() => ({})) : {};
+        if (!resp?.ok) {
+            // A TV sumiu da lista (app reiniciado, TV trocou de IP): procura de novo.
+            active = false;
+            flash(t('tv.error', { e: body.err || '' }));
+            return search();
+        }
+        myId = body.id || null;
         slowHandled = false;
         startPolling();
+    }
+
+    function finish() {
+        clearInterval(poll);
+        active = false;
+        player.classList.remove('is-on-tv');
+        onCastEnd();
     }
 
     function startPolling() {
@@ -76,8 +97,22 @@ export function setupTvCast({ player, video, getUrl, title, flash, onCast = () =
             try { s = await (await fetch('/tv/status', { cache: 'no-store' })).json(); } catch { return; }
             const ses = s.session;
             if (switchingSource) return; // o player já está indo para a outra fonte
-            if (!ses) { clearInterval(poll); player.classList.remove('is-on-tv'); onCastEnd(); return; }
+            if (!ses) { finish(); return; }
             player.classList.add('is-on-tv');
+            const mine = ses.key === mediaKey && (!myId || ses.id === myId);
+            if (mine) {
+                active = ses.state !== 'error';
+                if (ses.position != null) onPosition({ position: ses.position, duration: ses.duration, playing: ses.state === 'playing', deviceId: ses.deviceId });
+                if (ses.state === 'ended' || ses.state === 'stopped') {
+                    clearInterval(poll);
+                    if (ses.state === 'ended' && onEnded(ses.deviceId)) return; // o próximo episódio assume a TV
+                    await post('/tv/stop').catch(() => {});
+                    finish();
+                    close();
+                    flash(t(ses.state === 'ended' ? 'tv.ended' : ses.cut ? 'tv.cut' : 'tv.stoppedOnTv'), 4000);
+                    return;
+                }
+            }
             let line;
             if (s.ffmpeg.status === 'downloading') line = t('tv.downloading', { p: s.ffmpeg.progress });
             else if (ses.state === 'preparing') line = ses.readySec ? t('tv.preparingSec', { s: Math.min(ses.readySec, ses.needSec), n: ses.needSec }) : ses.convertedMB ? t('tv.preparingMB', { mb: ses.convertedMB }) : t('tv.preparing');
@@ -102,7 +137,7 @@ export function setupTvCast({ player, video, getUrl, title, flash, onCast = () =
             }
             const warnText = ses.error && ses.state !== 'error' ? ses.error : slow ? t(noAlt ? 'tv.slowNoAlt' : 'tv.slow', { x: ses.rate.toFixed(1) }) : '';
             const warn = warnText ? `<p class="small tv-warn">${esc(warnText)}</p>` : '';
-            panel.hidden = false;
+            panel.hidden = hidden;
             render(`<h3>${esc(t('tv.title'))}</h3>
                 <p class="tv-state">${esc(line)}</p>
                 ${modeLine ? `<p class="muted small">${esc(modeLine)}</p>` : ''}${warn}
@@ -124,21 +159,19 @@ export function setupTvCast({ player, video, getUrl, title, flash, onCast = () =
         e.stopPropagation();
         const action = el.dataset.tv;
         if (action === 'search') search();
-        if (action === 'close' || action === 'hide') close();
+        if (action === 'close' || action === 'hide') { hidden = action === 'hide'; close(); }
         if (action === 'send') send(el.dataset.id);
         if (action === 'pause') await post('/tv/pause');
         if (action === 'resume') await post('/tv/resume');
         if (action === 'stop') {
             await post('/tv/stop');
-            clearInterval(poll);
-            player.classList.remove('is-on-tv');
+            finish();
             close();
-            onCastEnd();
             flash(t('tv.stopped'));
         }
     };
     panel.addEventListener('click', onPanelClick);
-    const onBtn = () => (player.classList.contains('is-on-tv') ? startPolling() : search());
+    const onBtn = () => { hidden = false; if (player.classList.contains('is-on-tv')) startPolling(); else search(); };
     btn.addEventListener('click', onBtn);
 
     // Se já havia algo tocando na TV (ex.: voltou para esta tela), mostra o controle.
@@ -150,6 +183,7 @@ export function setupTvCast({ player, video, getUrl, title, flash, onCast = () =
             btn.removeEventListener('click', onBtn);
             panel.remove();
         },
-        send
+        send,
+        active: () => active
     };
 }

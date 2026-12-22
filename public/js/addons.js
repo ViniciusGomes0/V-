@@ -2,6 +2,7 @@
 // e às regras de "qual addon responde a qual pedido" (types + idPrefixes).
 
 import { t } from './i18n.js';
+import { safeUrl } from './util.js';
 
 export const CINEMETA_URL = 'https://v3-cinemeta.strem.io/manifest.json';
 export const DEMO_ADDON_URL = `${location.origin}/addon/manifest.json`;
@@ -9,8 +10,10 @@ export const DEFAULT_ADDON_URLS = [CINEMETA_URL, DEMO_ADDON_URL];
 
 const MANIFEST_PATH = '/manifest.json';
 const REQUEST_TIMEOUT_MS = 15000;
-// Fontes: addon que não responde em 8s quase nunca responde depois; não segura o "Assistir".
-const STREAM_TIMEOUT_MS = 8000;
+// Fontes: na primeira busca de um título muitos addons levam 10 s ou mais. Desistir antes
+// deixava "nenhuma fonte" em filme que tinha. Quem já respondeu não espera pelos outros.
+const STREAM_TIMEOUT_MS = 25000;
+const RETRY_AFTER_MS = 800;
 // Respostas ficam guardadas por pouco tempo: o app pode ficar aberto dias (PC, TV)
 // e os catálogos de lançamentos mudam todo dia.
 const CACHE_TTL_MS = 20 * 60 * 1000;
@@ -75,8 +78,24 @@ export function resourceUrl(transportUrl, resource, type, id, extra = {}) {
     return u.toString(); // "&" e "=" do extra ficam literais; valores continuam codificados
 }
 
-export function fetchResource(addon, resource, type, id, extra) {
-    return fetchJSON(resourceUrl(addon.transportUrl, resource, type, id, extra), resource === 'stream' ? STREAM_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
+// Pedidos de fonte que a pessoa está esperando agora. As conferências em segundo plano
+// (linha "Nos cinemas") param enquanto houver algum: elas disputavam o addon com o filme clicado.
+let foreground = 0;
+export const streamsBusy = () => foreground > 0;
+
+export function fetchResource(addon, resource, type, id, extra, { background = false } = {}) {
+    const url = resourceUrl(addon.transportUrl, resource, type, id, extra);
+    if (resource !== 'stream') return fetchJSON(url);
+    if (background) return fetchJSON(url, STREAM_TIMEOUT_MS);
+    foreground++;
+    const t0 = Date.now();
+    return fetchJSON(url, STREAM_TIMEOUT_MS)
+        .catch((e) => {
+            // Falhou na hora (oscilação, limite de pedidos): mais uma chance antes de dizer que não tem.
+            if (Date.now() - t0 > 5000) throw e;
+            return new Promise((r) => setTimeout(r, RETRY_AFTER_MS)).then(() => fetchJSON(url, STREAM_TIMEOUT_MS));
+        })
+        .finally(() => { foreground--; });
 }
 
 const resourceName = (r) => (typeof r === 'string' ? r : r && r.name);
@@ -146,6 +165,32 @@ export function searchCatalogs(addons) {
             .filter((c) => !extras(c).some((e) => e.isRequired && e.name !== 'search'))
             .map((catalog) => ({ addon, catalog }))
     );
+}
+
+// ---------------------------------------------------------------------------
+// Ponte com a fonte (app do Windows): o servidor local lê o vídeo por nós, com uma conexão só
+// e cache (veja /src/* no server.js).
+// ---------------------------------------------------------------------------
+export const hasBridge = () => document.body.classList.contains('has-bridge');
+
+/** Abre a fonte no servidor local. Devolve o endereço que o <video> usa. */
+export async function openBridge(stream, signal) {
+    const direct = safeUrl(stream.url);
+    const resp = await fetch('/src/open', {
+        method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: direct, headers: stream.behaviorHints?.proxyHeaders?.request })
+    });
+    const body = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(body.err || `HTTP ${resp.status}`);
+    return body.path ? { url: location.origin + body.path, id: body.id } : { url: direct, id: null }; // HLS ou host sem saltos
+}
+
+/** Já deixa a fonte aberta (a pessoa provavelmente vai assistir): o clique começa quase na hora. */
+let warmedUrl = '';
+export function warmSource(stream) {
+    if (!hasBridge() || !stream || streamKind(stream) !== 'url' || !safeUrl(stream.url) || stream.url === warmedUrl) return;
+    warmedUrl = stream.url;
+    openBridge(stream).catch(() => { warmedUrl = ''; });
 }
 
 /** Tipo de fonte de um stream (StreamSource do core, que é "untagged"). */

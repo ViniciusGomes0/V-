@@ -2,7 +2,7 @@
 
 import { isTv } from './tv.js'; // antes de tudo: liga o modo TV (controle remoto)
 import { createStore } from './store.js';
-import { streamKind, hasResource, fetchResource, supports, CINEMETA_URL } from './addons.js';
+import { streamKind, hasResource, fetchResource, supports, warmSource, CINEMETA_URL } from './addons.js';
 import { esc, safeUrl, encodePayload, decodePayload, patchList, formatTime } from './util.js';
 import { mountPlayer } from './player.js';
 import { playable, nextVideo, pickSimilarStream, findNextEpisode } from './episodes.js';
@@ -92,11 +92,11 @@ store.subscribe((state, msg, result) => {
     render();
 });
 
-function toast(text) {
+function toast(text, ms = 2800) {
     toastEl.textContent = text;
     toastEl.classList.add('show');
     clearTimeout(toast.t);
-    toast.t = setTimeout(() => toastEl.classList.remove('show'), 2800);
+    toast.t = setTimeout(() => toastEl.classList.remove('show'), ms);
 }
 
 // ---------------------------------------------------------------------------
@@ -267,7 +267,7 @@ async function quickPlay(preview, card) {
     if (quickBusy) return;
     quickBusy = true;
     card.classList.add('loading');
-    toast(t('play.finding'));
+    toast(t('play.finding'), 26000);
     const state = store.getState();
     const id = preview.id;
     const addons = state.ctx.addons.filter((a) => supports(a.manifest, 'stream', 'movie', id));
@@ -281,7 +281,7 @@ async function quickPlay(preview, card) {
             await new Promise((resolve) => {
                 let left = addons.length;
                 let grace = null;
-                const hardStop = setTimeout(resolve, 8000);
+                const hardStop = setTimeout(resolve, 26000); // o próprio pedido desiste antes disso
                 const finish = () => { clearTimeout(hardStop); clearTimeout(grace); resolve(); };
                 if (!left) finish();
                 addons.forEach((a, i) => fetchResource(a, 'stream', 'movie', id)
@@ -297,6 +297,7 @@ async function quickPlay(preview, card) {
             best = pickBestStream(d, store.getState());
         }
         if (!best.stream) throw new Error('none');
+        toastEl.classList.remove('show');
         location.hash = href.player({ stream: best.stream, preview, videoId: id, addonName: best.addonName, transportUrl: best.transportUrl });
     } catch {
         toast(t('continue.noStreamAny'));
@@ -384,7 +385,14 @@ const screens = {
                 const slot = els.meta.querySelector('.play-slot');
                 if (slot) {
                     const html = renderPlay(d, state, libItem);
-                    if (html !== last.play) { slot.innerHTML = html; last.play = html; }
+                    if (html !== last.play) {
+                        slot.innerHTML = html;
+                        last.play = html;
+                        // Página do título aberta: a fonte do botão Assistir já vai sendo aberta.
+                        clearTimeout(last.warm);
+                        const best = pickBestStream(d, state);
+                        if (best.stream) last.warm = setTimeout(() => { if (route.name === 'detail') warmSource(best.stream); }, best.pending ? 2500 : 500);
+                    }
                 }
                 Object.assign(last, { meta: d.meta, status: d.metaStatus, season: d.season, videoId: d.videoId, streams: d.streams, lib: libItem, server: state.server.status });
             }
@@ -585,7 +593,9 @@ function renderPlay(d, state, libItem) {
     if (!best.stream) {
         return best.pending
             ? `<button class="btn play-main" disabled><span class="spinner"></span>${esc(t('play.finding'))}</button>`
-            : `<button class="btn play-main" disabled>${esc(t('play.none'))}</button>`;
+            : d.streams.some((g) => g.status === 'error') // o addon falhou: não é "não tem", dá para tentar de novo
+                ? `<button class="btn play-main" data-action="retry-streams">${esc(t('play.retry'))}</button>`
+                : `<button class="btn play-main" disabled>${esc(t('play.none'))}</button>`;
     }
     const { payload } = playContext(d);
     const resumeAt = libItem && (d.type === 'movie' || libItem.videoId === d.videoId) && libItem.timeOffset > 30 && libItem.duration - libItem.timeOffset > 60 ? libItem.timeOffset : 0;
@@ -667,9 +677,13 @@ document.addEventListener('pointerover', (e) => {
         el.dataset.prefetched = '1';
         try {
             const { id } = JSON.parse(el.dataset.preview);
-            store.getState().ctx.addons
-                .filter((a) => supports(a.manifest, 'stream', 'movie', id))
-                .forEach((a) => fetchResource(a, 'stream', 'movie', id).catch(() => {}));
+            const addons = store.getState().ctx.addons.filter((a) => supports(a.manifest, 'stream', 'movie', id));
+            const groups = addons.map((a) => ({ transportUrl: a.transportUrl, addonName: a.manifest.name, status: 'loading', streams: [] }));
+            Promise.all(addons.map((a, i) => fetchResource(a, 'stream', 'movie', id)
+                .then((r) => { groups[i] = { ...groups[i], status: 'ready', streams: Array.isArray(r.streams) ? r.streams : [] }; })
+                .catch(() => {})))
+                // Continua com o mouse no pôster: também já abre a fonte (a mesma que o clique escolheria).
+                .then(() => { if (el.matches(':hover')) warmSource(pickBestStream({ type: 'movie', id, meta: { id }, streams: groups }, store.getState()).stream); });
         } catch { /* ignora */ }
     }, 250);
 });
@@ -695,6 +709,10 @@ document.addEventListener('click', (e) => {
         if (addon && confirm(t('addons.confirmRemove', { name: addon.manifest.name }))) store.dispatch({ type: 'UninstallAddon', transportUrl: el.dataset.url });
     }
     if (action === 'reset-addons' && confirm(t('addons.confirmReset'))) store.dispatch({ type: 'ResetAddons' });
+    if (action === 'retry-streams') {
+        const d = store.getState().detail;
+        if (d?.videoId) store.dispatch({ type: 'SelectVideo', videoId: d.videoId });
+    }
     if (action === 'dismiss-continue') store.dispatch({ type: 'DismissContinue', id: el.dataset.id });
     if (action === 'resume' && !el.classList.contains('loading')) resumeItem(el.dataset.id, el);
     if (action === 'toggle-sources') {
@@ -760,6 +778,7 @@ function showInstallHelp(kind) {
         info = await (await fetch('/app-info.json', { cache: 'no-store' })).json();
     } catch { /* servidor sem essa rota */ }
     if (info?.dlna) document.body.classList.add('has-dlna'); // servidor local pode enviar para TV
+    if (info?.bridge) document.body.classList.add('has-bridge'); // servidor local lê a fonte por nós (/src/*)
     if (info?.transcode) document.body.classList.add('has-transcode'); // servidor local converte HEVC/4K para tocar aqui
     if (info?.desktop) {
         document.body.classList.add('is-desktop');

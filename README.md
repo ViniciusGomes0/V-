@@ -251,9 +251,15 @@ server.js     arquivos estáticos + addon de exemplo
 
 Todo dado vindo de addons passa por `esc()` / `safeUrl()` antes de ir para o DOM.
 
+## Início do filme e próximo episódio
+
+- **Ponte com a fonte (`/src/*`, só no app do Windows):** o player, o conversor e a TV leem o vídeo por uma conexão só com o host, guardada na memória, com leitura adiantada e reconexão. Quem está assistindo tem prioridade na internet; o resto espera.
+- **Fonte que não responde:** depois de 10 s o player testa outra em paralelo e fica com a primeira que abrir. Se nenhuma abrir, avisa e oferece "Tentar de novo".
+- **Próximo episódio:** o cartão aparece nos 30 s finais, com uma barra de 10 s que troca sozinha. Funciona também na TV box e quando o episódio está passando na TV por DLNA.
+
 ## Limitações conhecidas
 
 - **Torrent**: precisa de um streaming server compatível em `127.0.0.1:11470` que aceite CORS da origem do app. O servidor oficial do Stremio só libera as origens dele, então nesta máquina ele aparece como "Offline". Para um produto próprio, o caminho é um servidor local aberto (webtorrent/torrent-stream + ffmpeg) com as mesmas rotas.
 - RAR/ZIP/NZB e `magnet:` ficam desabilitados (dependem do servidor).
 - Não tem conta nem sincronização na nuvem: biblioteca e addons ficam no `localStorage`.
-- Não tem autoplay do próximo episódio (`bingeGroup`) nem addons configuráveis com tela de configuração.
+- Não tem addons configuráveis com tela de configuração.

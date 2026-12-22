@@ -1,18 +1,32 @@
 // Player — o papel do stremio-video: converte o Stream do addon numa URL tocável
 // (direta, HLS, torrent via streaming server, YouTube) e reporta progresso.
 
-import { fetchResource, resourceUrl, supports, streamKind } from './addons.js';
+import { fetchResource, resourceUrl, supports, streamKind, hasBridge, openBridge } from './addons.js';
+import { isTv } from './tv.js';
 import { esc, safeUrl, formatTime, encodePayload } from './util.js';
 import { pickSimilarStream, findNextEpisode } from './episodes.js';
 import { controlsMarkup, setupControls } from './player-controls.js';
 import { setupTvCast } from './tv-cast.js';
 import { t, lang as uiLang } from './i18n.js';
 import { displayName } from './titles.js';
-import { isHeavy, heavyOk, hadNoPicture, markNoPicture, markPicture, canConvert, heavyKnownBad } from './codecs.js';
+import { isHeavy, heavyOk, hadNoPicture, markNoPicture, markPicture, canConvert, heavyKnownBad, mustConvert } from './codecs.js';
 
 // hls.js 1.7.5 copiado do npm (integridade sha512 conferida) para não depender de CDN externo.
 const HLS_JS_URL = '/vendor/hls-1.7.5.min.js';
 const PROGRESS_INTERVAL_MS = 5000;
+
+// Vídeo que já ficou pronto na corrida entre fontes: a tela seguinte usa este mesmo elemento.
+// Antes ele era jogado fora e a fonte vencedora recomeçava do zero.
+let warm = null; // { url, video }
+function takeWarm(url) {
+    const w = warm;
+    warm = null;
+    if (!w) return null;
+    if (w.url === url) return w.video;
+    w.video.removeAttribute('src');
+    w.video.load();
+    return null;
+}
 const PREFERRED_LANGS = { 'pt-BR': ['pob', 'por', 'pt-br', 'pt', 'eng', 'en', 'spa', 'es'], en: ['eng', 'en', 'por', 'pob', 'pt', 'spa', 'es'], es: ['spa', 'es', 'eng', 'en', 'por', 'pob', 'pt'] }[uiLang] || ['eng', 'en'];
 
 let hlsLoader = null;
@@ -165,7 +179,8 @@ export function mountPlayer(root, payload, store) {
     }
 
     // ---------- vídeo HTML5 ----------
-    const video = document.createElement('video');
+    const warmVideo = kind === 'url' && !payload.castTo ? takeWarm(stream.url) : null;
+    const video = warmVideo || document.createElement('video');
     video.autoplay = true;
     video.playsInline = true; // sem crossOrigin: muitos hosts de vídeo não mandam CORS
     // Controles próprios (play, ±10 s, progresso, volume, legendas, velocidade, tela cheia).
@@ -174,13 +189,18 @@ export function mountPlayer(root, payload, store) {
     subsSelect = playerEl.querySelector('#subs');
     cleanups.push(setupControls({ player: playerEl, video, flash, onBack: () => { location.hash = backHref; } }));
     // App do Windows: enviar para smart TV por DLNA (o servidor local converte o vídeo).
-    const MAX_TV_SWITCHES = 3; // trocas automáticas seguidas por fonte lenta na TV
+    const MAX_TV_SWITCHES = 2; // trocas automáticas seguidas por fonte lenta na TV
     // payload.castTo: veio de uma troca automática de fonte enquanto a TV tocava; a nova
     // fonte vai direto para a TV, sem tocar na janela.
     const tvCast = setupTvCast({
         player: playerEl, video, getUrl: () => mediaUrl, title: displayName(preview.id, preview.name), flash,
-        onCast: () => hls?.stopLoad(),
+        mediaKey: videoId || preview.id,
+        onCast: () => { stopRace(); hls?.stopLoad(); },
+        onPosition: (p) => onTvPosition(p),
+        onEnded: (deviceId) => !!upNext && upNext.tvEnded(deviceId),
         onCastEnd: () => {
+            tvPos = null;
+            if (destroyed) return;
             if (hls) hls.startLoad(video.currentTime);
             else if (payload.castTo && mediaUrl && !video.src) startHere(payload.startAt || 0); // TV parada: assiste aqui
         },
@@ -189,6 +209,9 @@ export function mountPlayer(root, payload, store) {
     });
     cleanups.push(tvCast.destroy);
     let hls = null;
+    let upNext = null;
+    let tvPos = null; // { position, duration, playing, deviceId } enquanto o filme está na TV
+    let sourceInfo = null; // codecs reais do arquivo (app do Windows)
     let triedTranscode = false;
     let mediaUrl = null;
 
@@ -198,12 +221,28 @@ export function mountPlayer(root, payload, store) {
         stage.innerHTML = '';
         stage.appendChild(video);
         playerEl.classList.remove('no-video');
+        attachedAt = lastSign = Date.now();
+        if (video === warmVideo && !warmUsed) { // já carregado e no ponto certo
+            warmUsed = true;
+            video.muted = localStorage.getItem('vplus.muted') === '1';
+            autoStart();
+            return;
+        }
+        playerEl.classList.add('is-loading');
         if (isHlsUrl(url) && !video.canPlayType('application/vnd.apple.mpegurl')) {
             const Hls = await loadHlsJs();
             if (destroyed) return;
             if (!Hls.isSupported()) throw new Error('HLS não suportado neste navegador.');
-            hls = new Hls(startAt > 0 ? { startPosition: startAt } : {});
-            hls.on(Hls.Events.ERROR, (_, data) => { if (data.fatal) onFatal(new Error(`HLS: ${data.details}`)); });
+            // Convertendo aqui: um pedaço pode levar mais que os 10 s padrão para ficar pronto.
+            const patient = convertId ? { fragLoadPolicy: { default: { maxTimeToFirstByteMs: 60000, maxLoadTimeMs: 120000, timeoutRetry: { maxNumRetry: 2, retryDelayMs: 0, maxRetryDelayMs: 0 }, errorRetry: { maxNumRetry: 3, retryDelayMs: 1000, maxRetryDelayMs: 8000 } } } } : {};
+            hls = new Hls({ ...patient, ...(startAt > 0 ? { startPosition: startAt } : {}) });
+            let mediaFixes = 0;
+            hls.on(Hls.Events.FRAG_LOADED, () => { lastSign = Date.now(); });
+            hls.on(Hls.Events.ERROR, (_, data) => {
+                if (!data.fatal || destroyed) return;
+                if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaFixes++ < 2) { hls.recoverMediaError(); return; }
+                onFatal(new Error(`HLS: ${data.details}`));
+            });
             hls.loadSource(url);
             hls.attachMedia(video);
         } else {
@@ -217,6 +256,7 @@ export function mountPlayer(root, payload, store) {
     // O atributo autoplay não basta: Edge/Chrome às vezes bloqueiam vídeo com som que começa
     // sozinho (o vídeo fica parado em 0:00 até apertar Enter). Então mandamos tocar; se o
     // navegador recusar, começa sem som (sempre permitido) e o som volta no primeiro toque/tecla.
+    let warmUsed = false;
     let autoStarted = false;
     function autoStart() {
         if (destroyed) return;
@@ -244,9 +284,10 @@ export function mountPlayer(root, payload, store) {
     });
 
     function onFatal(error) {
+        if (gaveUp || tvCast.active()) return;
         // Formato que o navegador não decodifica (MKV/HEVC/AC3…): pede conversão ao servidor.
         if (tryConvert(0, error)) return;
-        const fail = () => showMessage(`<p>${esc(t('player.failed'))}</p><p class="muted small">${esc(error.message || error)}</p><a class="btn ghost" href="${esc(backHref)}">${esc(t('player.otherStream'))}</a>`);
+        const fail = () => failMessage(error.message || error);
         // Antes de mostrar o erro, tenta sozinho a próxima fonte do mesmo addon (a pessoa não precisa escolher).
         if (!switching && !destroyed) { switchSource('dead', fail); return; }
         fail();
@@ -256,7 +297,7 @@ export function mountPlayer(root, payload, store) {
     // Hosts de vídeo HTTP costumam segurar/derrubar a conexão no meio do filme; o Chromium
     // então fica em "waiting" para sempre. Se o tempo não andar por STALL_MS com o vídeo
     // tocando, pula buracos no buffer ou reabre a fonte na mesma posição.
-    const STALL_MS = 8000;
+    const STALL_MS = hasBridge() ? 20000 : 8000; // com a ponte, quem reconecta com a fonte é o servidor local
     const MAX_RECOVERIES = 6;
     let lastTime = -1;
     let lastMove = Date.now();
@@ -296,10 +337,7 @@ export function mountPlayer(root, payload, store) {
         const bufEnd = bufferedEnd();
         const arriving = bufEnd > lastBufEnd + 0.5;
         lastBufEnd = bufEnd;
-        if (arriving || hls) {
-            if (hls) { recoveries++; recoverStream(); }
-            return;
-        }
+        if (arriving) return;
         if (recoveries >= MAX_RECOVERIES) {
             switchSource('dead');
             return;
@@ -309,15 +347,18 @@ export function mountPlayer(root, payload, store) {
     }, 1000);
     cleanups.push(() => clearInterval(stallTimer));
 
-    // ---------- fonte lenta: corrida entre fontes ----------
-    // A lista de outras fontes do mesmo addon é buscada já na abertura. Se o vídeo não
-    // começar em RACE_AFTER_MS (ou parar para carregar por esse tempo), até MAX_RACERS
-    // fontes são abertas escondidas, em paralelo, já no ponto certo; a primeira que tiver
-    // imagem pronta ganha e o player troca para ela na hora. Se a atual responder antes,
-    // a corrida é cancelada.
-    const RACE_AFTER_MS = 4000;
-    const MAX_RACERS = 3;
-    const HARD_SWITCH_MS = 20000;
+    // ---------- fonte lenta ----------
+    // Muitos hosts levam 5–7 s só para responder. Trocar cedo demais piora: cada troca paga essa
+    // espera de novo, e abrir várias fontes juntas divide a banda (na TV box, também o único
+    // decodificador de vídeo). Por isso: paciência com a atual, no máximo UMA alternativa em
+    // paralelo e um limite de trocas, para nunca ficar procurando sem fim.
+    const RACE_AFTER_MS = 10000;
+    const HARD_SWITCH_MS = 25000;
+    const MAX_START_TRIES = 4;       // fontes testadas até o filme começar
+    const GIVE_UP_MS = 75000;        // tempo total procurando, somando as trocas
+    const MAX_SLOW_SWITCHES = 2;     // trocas por lentidão no meio do mesmo filme
+    const searchAt = payload.searchAt || Date.now();
+    const startTries = payload.startTries || 1;
     const keyOf = (s) => s.url || s.infoHash || '';
     const tried = new Set([...(payload.tried || []), keyOf(stream)].filter(Boolean));
     const isOnline = () => store.getState().server.status === 'online';
@@ -343,7 +384,7 @@ export function mountPlayer(root, payload, store) {
         const online = isOnline();
         const soundOnly = (s) => hadNoPicture(s) || (isHeavy(s) && !heavyOk(online));
         return (Array.isArray(resp?.streams) ? resp.streams : [])
-            .filter((s) => keyOf(s) && keyOf(s) !== keyOf(stream) && ['url', 'torrent'].includes(streamKind(s)))
+            .filter((s) => s && keyOf(s) && keyOf(s) !== keyOf(stream) && ['url', 'torrent'].includes(streamKind(s)))
             .map((s, i) => {
                 const r = QUALITY_RANK(s);
                 // mesmo áudio (dublado/legendado) primeiro; depois as que tocam direto; depois
@@ -358,7 +399,7 @@ export function mountPlayer(root, payload, store) {
     if (transportUrl) getAlts();
     const freshAlts = async () => (await getAlts()).filter((s) => !tried.has(keyOf(s)) && (streamKind(s) !== 'torrent' || isOnline()));
 
-    const mountedAt = Date.now();
+    let attachedAt = Date.now();
     let stalls = [];          // [{ at, ms }]
     let waitingSince = 0;
     let everPlayed = false;
@@ -369,6 +410,7 @@ export function mountPlayer(root, payload, store) {
     video.addEventListener('playing', () => {
         everPlayed = true;
         stopRace();
+        playerEl.classList.remove('is-loading');
         if (!waitingSince) return;
         const ms = Date.now() - waitingSince;
         waitingSince = 0;
@@ -376,7 +418,7 @@ export function mountPlayer(root, payload, store) {
         const now = Date.now();
         stalls = [...stalls.filter((x) => now - x.at < 120000), { at: now, ms }];
         const total = stalls.reduce((n, x) => n + x.ms, 0);
-        if (stalls.length >= 3 || total >= 15000) switchSource('slow');
+        if (stalls.length >= 4 || total >= 25000) slowSwitch();
     });
 
     // ---------- só som, tela preta ----------
@@ -416,29 +458,31 @@ export function mountPlayer(root, payload, store) {
     cleanups.push(() => clearInterval(picCheck));
 
     function noPicture() {
-        markNoPicture(stream); // da próxima vez já começa convertendo (ou nem escolhe esta fonte)
+        markNoPicture(stream, isHeavy(stream) || (!!sourceInfo && sourceInfo.codec === 'hevc')); // da próxima vez já começa convertendo (ou nem escolhe esta fonte)
         // App do Windows/servidor ligado: converte o vídeo para um formato que aparece.
         if (tryConvert(video.currentTime)) return;
         noPictureFallback();
     }
 
     // ---------- conversão (HEVC/x265, 10 bits, 4K → H.264) ----------
-    // 1) servidor do Stremio ligado (porta 11470): o hlsv2 dele;
-    // 2) app do Windows: o próprio servidor do V+ converte com o ffmpeg (rotas /play/*).
     let convertId = null;
     let converting = false;
     function tryConvert(at, cause) {
         if (triedTranscode || !mediaUrl || isHlsUrl(mediaUrl) || destroyed) return false;
-        if (store.getState().server.status === 'online') {
+        if (tvCast.active()) return false;
+        // 1) o próprio V+ (app do Windows); 2) o servidor do Stremio, se estiver ligado.
+        if (!canConvert() || !/^https?:/.test(mediaUrl)) {
+            if (store.getState().server.status !== 'online') return false;
             triedTranscode = true;
             attach(hlsTranscodeUrl(serverUrl, mediaUrl)).then(() => { if (at > 0) video.currentTime = at; }).catch(onFatal);
             return true;
         }
-        if (!canConvert() || !/^https?:/.test(mediaUrl)) return false;
         triedTranscode = true;
         converting = true;
         stopRace();
         video.pause();
+        video.removeAttribute('src');
+        video.load();
         showMessage(`<p>${esc(t('player.converting'))}</p><p class="muted small">${esc(t('player.convertingSub'))}</p><div class="pc-spinner"></div>`);
         (async () => {
             const resp = await fetch('/play/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: mediaUrl }) });
@@ -447,6 +491,7 @@ export function mountPlayer(root, payload, store) {
             if (destroyed) { fetch(`/play/${body.id}/stop`, { method: 'POST' }).catch(() => {}); return; }
             convertId = body.id;
             lastSign = Date.now();
+            if (tvCast.active()) return; // mandou para a TV nesse meio-tempo
             await attach(new URL(body.playlist, location.href).href, at > 1 ? at : 0);
         })().then(() => { converting = false; }).catch((e) => {
             converting = false;
@@ -508,11 +553,12 @@ export function mountPlayer(root, payload, store) {
     }
     cleanups.push(stopRace);
     async function startRace() {
-        if (racing || switching || destroyed) return;
+        // Com a ponte, quem testa outra fonte é o openFirst; na TV box só há um decodificador.
+        if (racing || switching || destroyed || isTv || hasBridge() || triesLeft() <= 0) return;
         racing = true;
         const alts = (await freshAlts())
             .filter((s) => streamKind(s) === 'url' && !s.behaviorHints?.notWebReady && safeUrl(s.url) && !isHlsUrl(s.url) && !hadNoPicture(s) && (!isHeavy(s) || heavyOk(isOnline())))
-            .slice(0, MAX_RACERS);
+            .slice(0, 1);
         if (!racing || destroyed || switching) return;
         if (!alts.length) return; // nada para testar: os prazos normais continuam valendo
         const at = targetTime();
@@ -529,6 +575,8 @@ export function mountPlayer(root, payload, store) {
                 if (v.seeking) return;
                 if (!positioned && Math.abs(v.currentTime - at) < 2) positioned = true;
                 if (racing && positioned && v.readyState >= 3) {
+                    racers = racers.filter((r) => r.v !== v); // este continua carregado para a próxima tela
+                    if (v.src === direct) warm = { url: s.url, video: v };
                     stopRace();
                     goTo(s, 'slow', at);
                 }
@@ -539,11 +587,11 @@ export function mountPlayer(root, payload, store) {
         });
     }
 
-    // Nunca começou e não há mais fonte para tentar: mostra o erro em vez de ficar
-    // carregando para sempre (antes só piscava o aviso a cada 20 s).
-    const GIVE_UP_MS = 60000;
+    const triesLeft = () => (Date.now() - searchAt > GIVE_UP_MS ? 0 : MAX_START_TRIES - startTries);
+
+    // Nunca começou e não há mais o que tentar: diz isso e oferece saída, em vez de carregar para sempre.
     let gaveUp = false;
-    function giveUp() {
+    function giveUp(error) {
         if (gaveUp || everPlayed || destroyed) return;
         gaveUp = true;
         clearInterval(slowCheck);
@@ -552,29 +600,50 @@ export function mountPlayer(root, payload, store) {
         video.load();
         hls?.destroy();
         hls = null;
-        showMessage(`<p>${esc(t('player.failed'))}</p><p class="muted small">${esc(t('player.slowNoAlt'))}</p><a class="btn ghost" href="${esc(backHref)}">${esc(t('player.otherStream'))}</a>`);
+        failMessage(error?.message || t('player.gaveUp'));
+    }
+    function failMessage(detail) {
+        showMessage(`<p>${esc(t('player.failed'))}</p><p class="muted small">${esc(detail)}</p>
+            <div class="player-msg-actions">
+                <button class="btn" type="button" data-pm="retry">${esc(t('player.retry'))}</button>
+                <a class="btn ghost" href="${esc(backHref)}">${esc(t('player.otherStream'))}</a>
+            </div>`);
+        stage.querySelector('[data-pm="retry"]').addEventListener('click', () => {
+            const at = targetTime();
+            // "n" só muda o endereço, para a tela ser montada de novo.
+            location.replace(`#/player?p=${encodePayload({ ...payload, startAt: at > 0 ? at : undefined, tried: undefined, searchAt: undefined, startTries: undefined, slowSwitches: undefined, castTo: undefined, n: Date.now() })}`);
+        });
     }
 
     const slowCheck = setInterval(() => {
-        if (destroyed || switching || converting || !mediaUrl) return;
+        if (destroyed || switching || converting || !mediaUrl || tvCast.active()) return;
         if (payload.castTo && !video.src && !hls) return; // fonte só na TV: nada tocando aqui para julgar
         const ready = video.readyState >= 3;
         if (!everPlayed) {
             if (ready || video.paused && video.currentTime > 0) { stopRace(); return; }
             // antes de começar (torrent precisa de tempo para achar peers: aí não corre)
             if (kind !== 'url') return;
-            if (Date.now() - mountedAt > RACE_AFTER_MS) startRace();
-            if (Date.now() - lastSign > HARD_SWITCH_MS) switchSource('slow', giveUp);
-            else if (Date.now() - mountedAt > GIVE_UP_MS) giveUp();
+            const now = Date.now();
+            if (now - attachedAt > RACE_AFTER_MS) startRace();
+            // Convertendo: o primeiro pedaço demora mais, e trocar de fonte recomeçaria tudo.
+            if (now - lastSign > (triedTranscode ? 75000 : HARD_SWITCH_MS)) switchSource('slow', giveUp);
         } else if (waitingSince && !video.paused) {
             const ms = Date.now() - waitingSince;
-            if (ms > RACE_AFTER_MS) startRace();
-            if (ms > HARD_SWITCH_MS) switchSource('slow');
+            if (ms > RACE_AFTER_MS && slowLeft()) startRace();
+            if (ms > (triedTranscode ? 75000 : 30000)) slowSwitch();
         } else if (racing) {
             stopRace();
         }
     }, 1000);
     cleanups.push(() => clearInterval(slowCheck));
+
+    const slowLeft = () => (payload.slowSwitches || 0) < MAX_SLOW_SWITCHES;
+    /** A fonte não acompanha o filme: outra, de preferência mais leve. Depois de 2 trocas, só espera. */
+    function slowSwitch() {
+        if (slowLeft()) { switchSource('slow'); return; }
+        stalls = [];
+        if (waitingSince) waitingSince = Date.now();
+    }
 
     function goTo(alt, reason, at = targetTime()) {
         if (switching || destroyed) return;
@@ -584,7 +653,14 @@ export function mountPlayer(root, payload, store) {
         const castTo = reason === 'tvslow' ? payload.castTo : undefined; // só a troca da TV continua na TV
         const tvSwitches = reason === 'tvslow' ? payload.tvSwitches : undefined;
         if (reason !== 'nopic') saveProgress(true); // não grava a fonte sem imagem como "última usada"
-        const nextPayload = { ...payload, stream: alt, startAt: at > 0 ? at : undefined, tried: [...tried, keyOf(alt)].filter(Boolean), castTo, tvSwitches };
+        const started = everPlayed || reason === 'tvslow';
+        const nextPayload = {
+            ...payload,
+            searchAt: started ? undefined : searchAt,
+            startTries: started ? undefined : startTries + 1,
+            slowSwitches: (payload.slowSwitches || 0) + (started && reason === 'slow' ? 1 : 0),
+            stream: alt, startAt: at > 0 ? at : undefined, tried: [...tried, keyOf(alt)].filter(Boolean), castTo, tvSwitches
+        };
         setTimeout(() => { if (!destroyed) location.replace(`#/player?p=${encodePayload(nextPayload)}`); }, 300);
     }
 
@@ -607,9 +683,15 @@ export function mountPlayer(root, payload, store) {
     async function switchSource(reason, onNoAlt) {
         if (switching || destroyed) return;
         switching = true;
-        const alts = await freshAlts().catch(() => []);
+        let alts = !everPlayed && triesLeft() <= 0 ? [] : await freshAlts().catch(() => []);
         if (destroyed) return;
         switching = false;
+        if (reason === 'slow' && everPlayed) {
+            // Lenta para esta qualidade: a mais leve primeiro (1080p → 720p), não outra igual.
+            const cur = QUALITY_RANK(stream);
+            const lighter = alts.filter((s) => QUALITY_RANK(s) < cur);
+            alts = [...lighter, ...alts.filter((s) => !lighter.includes(s))];
+        }
         if (!alts[0]) {
             stalls = [];
             lastSign = Date.now();
@@ -640,7 +722,7 @@ export function mountPlayer(root, payload, store) {
     video.addEventListener('error', () => {
         // Alguns WebViews de TV box disparam "error" sem erro nenhum (video.error vazio) e o vídeo
         // continua tocando normalmente. Só um erro de verdade derruba o player.
-        if (!video.error) return;
+        if (!video.error || converting || tvCast.active()) return;
         // Erro de rede no meio do vídeo: reconecta antes de desistir.
         if (video.error?.code === 2 && video.currentTime > 0 && recoveries < MAX_RECOVERIES && !hls) {
             recoveries++;
@@ -656,19 +738,30 @@ export function mountPlayer(root, payload, store) {
     // Progresso → biblioteca (como o core atualiza LibraryItem.state durante o play)
     let lastSaved = 0;
     const saveProgress = (force) => {
-        if (!video.duration || !isFinite(video.duration)) return;
+        if (!video.duration || !isFinite(video.duration) || tvCast.active() || !everPlayed) return;
         const now = Date.now();
         if (!force && now - lastSaved < PROGRESS_INTERVAL_MS) return;
         lastSaved = now;
         store.dispatch({ type: 'UpdateProgress', preview, videoId, season, episode, videoTitle, next, source: { stream, addonName, transportUrl }, time: video.currentTime, duration: video.duration });
     };
+    // Enquanto passa na TV, o "Continuar assistindo" acompanha a posição de lá.
+    function onTvPosition(p) {
+        tvPos = p;
+        if (p.duration > 0 && p.position > 0 && Date.now() - lastSaved >= PROGRESS_INTERVAL_MS) {
+            lastSaved = Date.now();
+            store.dispatch({ type: 'UpdateProgress', preview, videoId, season, episode, videoTitle, next, source: { stream, addonName, transportUrl }, time: p.position, duration: p.duration });
+            // Parou na TV: continua aqui do mesmo ponto.
+            if (video.duration && Math.abs(video.currentTime - p.position) > 15) video.currentTime = Math.min(p.position, video.duration - 1);
+        }
+        upNext?.onTime();
+    }
     video.addEventListener('timeupdate', () => saveProgress(false));
     video.addEventListener('pause', () => saveProgress(true));
 
     // ---------- próximo episódio ----------
     // Nos últimos segundos aparece "Próximo episódio": clicar vai na hora; senão a barra
     // enche e troca sozinho. A fonte é buscada antes, no mesmo addon, a mais parecida com a atual.
-    if (preview.type !== 'movie' && season != null) cleanups.push(setupUpNext());
+    if (preview.type !== 'movie' && season != null) { upNext = setupUpNext(); cleanups.push(upNext.destroy); }
 
     function setupUpNext() {
         const SHOW_BEFORE_S = 30;   // aparece quando faltam 30 s
@@ -685,6 +778,7 @@ export function mountPlayer(root, payload, store) {
             </div>`);
         const card = playerEl.querySelector('.up-next');
         const titleEl = card.querySelector('.up-next-title');
+        const labelEl = card.querySelector('.up-next-label');
         const bar = card.querySelector('.up-next-bar');
         const goBtn = card.querySelector('.up-next-go');
         const goText = card.querySelector('.up-next-text');
@@ -755,7 +849,7 @@ export function mountPlayer(root, payload, store) {
             card.hidden = true;
         }
 
-        async function go() {
+        async function go(tvDevice = tvPos?.deviceId) {
             if (going) return;
             going = true;
             goBtn.disabled = true;
@@ -766,7 +860,8 @@ export function mountPlayer(root, payload, store) {
             const r = await resolveNext();
             if (destroyed) return;
             if (r.payload) {
-                location.hash = `#/player?p=${encodePayload(r.payload)}`;
+                // Estava na TV: o próximo episódio também vai para ela.
+                location.hash = `#/player?p=${encodePayload(tvDevice ? { ...r.payload, castTo: tvDevice } : r.payload)}`;
             } else if (r.next) {
                 flash(t('next.none'));
                 location.hash = `#/detail/${encodeURIComponent(preview.type)}/${encodeURIComponent(preview.id)}/${encodeURIComponent(r.next.videoId)}`;
@@ -778,17 +873,28 @@ export function mountPlayer(root, payload, store) {
             }
         }
 
+        // App do Windows: já abre a fonte do próximo episódio, para ele começar na hora.
+        let warmed = false;
+        function warmUpNext(r) {
+            const url = r.payload && streamKind(r.payload.stream) === 'url' && safeUrl(r.payload.stream.url);
+            if (warmed || destroyed || !url || !hasBridge()) return;
+            warmed = true;
+            openBridge(r.payload.stream).catch(() => {});
+        }
+
         const onTime = () => {
-            if (!video.duration || !isFinite(video.duration) || video.duration < 120) return;
-            const remaining = video.duration - video.currentTime;
-            if (remaining <= PREFETCH_BEFORE_S) resolveNext();
+            const duration = tvPos ? tvPos.duration : video.duration;
+            if (!duration || !isFinite(duration) || duration < 120) return;
+            const remaining = duration - (tvPos ? tvPos.position : video.currentTime);
+            if (remaining <= PREFETCH_BEFORE_S) resolveNext().then(warmUpNext);
             if (remaining <= SHOW_BEFORE_S) { if (!dismissed) show(); }
             else if (shown || dismissed) { dismissed = false; hide(); } // voltou o vídeo para antes dos créditos
         };
-        const onEnded = () => { dismissed = false; show(); };
+        const onEnded = () => { if (tvPos) return; dismissed = false; show(); };
         video.addEventListener('timeupdate', onTime);
         video.addEventListener('ended', onEnded);
         goBtn.addEventListener('click', (e) => { e.stopPropagation(); go(); });
+        card.addEventListener('dblclick', (e) => e.stopPropagation());
         barBtn?.addEventListener('click', (e) => { e.stopPropagation(); go(); });
         card.querySelector('.up-next-close').addEventListener('click', (e) => { e.stopPropagation(); dismissed = true; hide(); });
         card.addEventListener('pointerdown', (e) => e.stopPropagation());
@@ -798,16 +904,27 @@ export function mountPlayer(root, payload, store) {
             const now = performance.now();
             const dt = now - lastTick;
             lastTick = now;
-            if (!shown || going || (video.paused && !video.ended)) return;
+            if (!shown || going || (tvPos ? !tvPos.playing : video.paused && !video.ended)) return;
             elapsed += dt;
             bar.style.width = `${Math.min(100, (elapsed / COUNTDOWN_MS) * 100)}%`;
+            labelEl.textContent = t('next.in', { s: Math.max(1, Math.ceil((COUNTDOWN_MS - elapsed) / 1000)) });
             if (elapsed >= COUNTDOWN_MS) go();
         }, 100);
 
-        return () => {
-            clearInterval(timer);
-            video.removeEventListener('timeupdate', onTime);
-            video.removeEventListener('ended', onEnded);
+        return {
+            onTime,
+            /** O episódio acabou na TV: manda o próximo para ela. */
+            tvEnded(deviceId) {
+                if (noNext || dismissed) return false;
+                resolveNext().then((r) => { if (!r.next && !destroyed) { noNext = true; location.hash = backHref; } });
+                go(deviceId);
+                return true;
+            },
+            destroy() {
+                clearInterval(timer);
+                video.removeEventListener('timeupdate', onTime);
+                video.removeEventListener('ended', onEnded);
+            }
         };
     }
 
@@ -901,6 +1018,64 @@ export function mountPlayer(root, payload, store) {
     }
 
     // ---------- resolve a fonte ----------
+    /**
+     * Abre esta fonte e, se ela demorar (ou falhar), outra em paralelo; vale a primeira que responder.
+     * A que perde é cancelada. Se todas falharem, o erro sobe com o motivo da primeira.
+     */
+    function openFirst() {
+        return new Promise((resolve, reject) => {
+            const running = new Map(); // fonte → AbortController
+            let done = false;
+            let firstError = null;
+            let queue = null;
+            let timer = null;
+            let count = startTries;
+            const finish = (fn, value) => {
+                if (done) return;
+                done = true;
+                clearTimeout(timer);
+                running.forEach((c) => c.abort());
+                fn(value);
+            };
+            const start = (s) => {
+                const ctrl = new AbortController();
+                running.set(s, ctrl);
+                openBridge(s, ctrl.signal).then((r) => {
+                    running.delete(s);
+                    finish(resolve, { ...r, stream: s });
+                }, (e) => {
+                    running.delete(s);
+                    if (s === stream) firstError = e;
+                    if (!done) more();
+                });
+            };
+            async function more() {
+                clearTimeout(timer);
+                if (queue === null) queue = (await freshAlts().catch(() => [])).filter((s) => streamKind(s) === 'url' && safeUrl(s.url));
+                if (done || destroyed) return;
+                const s = count < MAX_START_TRIES && running.size < 2 && Date.now() - searchAt < GIVE_UP_MS ? queue.shift() : null;
+                if (s) { count++; tried.add(keyOf(s)); start(s); }
+                else if (!running.size) { finish(reject, firstError || new Error(t('player.gaveUp'))); return; }
+                if (running.size > 1) connecting(t('player.connectingSlow'));
+                timer = setTimeout(more, RACE_AFTER_MS);
+            }
+            timer = setTimeout(more, RACE_AFTER_MS);
+            cleanups.push(() => finish(() => {}));
+            start(stream);
+        });
+    }
+    function connecting(text) {
+        showMessage(`<p>${esc(text)}</p><div class="pc-spinner"></div><a class="btn ghost" href="${esc(backHref)}">${esc(t('player.otherStream'))}</a>`);
+    }
+
+    /** Lê os codecs em paralelo com a reprodução: se este PC não toca, converte já. */
+    async function checkCodecs(id) {
+        const { info } = await fetch(`/src/${id}/info`).then((r) => r.json()).catch(() => ({}));
+        if (destroyed || !info) return;
+        sourceInfo = info;
+        if (!triedTranscode && !switching && mustConvert(info)) tryConvert(targetTime());
+    }
+
     (async () => {
         try {
             const s = store.getState();
@@ -908,10 +1083,19 @@ export function mountPlayer(root, payload, store) {
             if (kind === 'url') {
                 const direct = safeUrl(stream.url);
                 if (!direct) throw new Error(t('player.httpOnly'));
-                mediaUrl = stream.behaviorHints?.proxyHeaders && online ? proxiedUrl(serverUrl, direct, stream.behaviorHints.proxyHeaders) : direct;
+                if (warmVideo) mediaUrl = direct;
+                else if (hasBridge()) {
+                    connecting(t('player.connecting'));
+                    // As alternativas já foram testadas aqui dentro: falhou tudo, avisa (não recomeça a rodada).
+                    const opened = await openFirst().catch((e) => { giveUp(e); return null; });
+                    if (destroyed || !opened) return;
+                    if (opened.stream !== stream) { goTo(opened.stream, 'dead'); return; } // já aberta: começa na hora
+                    mediaUrl = opened.url;
+                    if (opened.id) checkCodecs(opened.id);
+                } else mediaUrl = stream.behaviorHints?.proxyHeaders && online ? proxiedUrl(serverUrl, direct, stream.behaviorHints.proxyHeaders) : direct;
             } else if (kind === 'torrent') {
                 if (!online) throw new Error(t('player.torrentNeedsServer'));
-                showMessage(esc(t('player.peers')));
+                connecting(t('player.peers'));
                 mediaUrl = await createTorrent(serverUrl, stream, { season, episode });
             } else {
                 throw new Error(t('player.kindUnsupported', { k: kind }));
@@ -933,6 +1117,7 @@ export function mountPlayer(root, payload, store) {
         // Já deu tela preta aqui (ou é HEVC/4K num PC que não mostra): converte direto,
         // sem os segundos de som com tela preta.
         if (kind === 'url' && (hadNoPicture(stream) || (isHeavy(stream) && heavyKnownBad())) && tryConvert(at)) return;
+        if (triedTranscode || destroyed) return; // os codecs já mandaram converter
         await attach(mediaUrl); // a posição (startAt/biblioteca) é aplicada no loadedmetadata
     }
 
