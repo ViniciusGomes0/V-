@@ -438,8 +438,9 @@ function setup() {
     const KB_ROWS = ['1234567890', 'qwertyuiop', 'asdfghjkl-', 'zxcvbnm.@:'];
     function openKeyboard(el) {
         const dlg = document.createElement('dialog');
-        dlg.className = 'tv-kbd';
         const isSearch = !!el.closest('form.search, #search-form');
+        // Na busca o teclado fica no canto, para os filmes aparecerem ao lado enquanto se digita.
+        dlg.className = isSearch ? 'tv-kbd tv-kbd-side' : 'tv-kbd';
         const upper = el.type !== 'search' && el.type !== 'url' && el.type !== 'email' && /c[oó]digo|code|XXXX/i.test(el.placeholder || el.getAttribute('aria-label') || '');
         const label = el.getAttribute('aria-label') || el.placeholder || '';
         dlg.innerHTML = `<div class="tv-kbd-box">
@@ -670,6 +671,8 @@ function setup() {
     window.addEventListener('hashchange', () => {
         const prevHash = currentHash;
         currentHash = location.hash || '#/';
+        // Cada letra digitada na busca muda o endereço, mas a tela é a mesma.
+        if (routeName(prevHash) === 'search' && routeName(currentHash) === 'search') { listHash = currentHash; return; }
         if (screenOf(prevHash) === screenOf(currentHash)) {
             // Escolheu um episódio: o foco vai para as fontes dele quando chegarem.
             if (routeName(currentHash) === 'detail' && currentHash.split('/')[4]) {
@@ -688,6 +691,13 @@ function setup() {
         showRows(memory.get(currentHash)?.rows || FIRST_ROWS, true);
         wanted = name === 'player' ? null : wantFor(currentHash, memory.get(currentHash));
         if (wanted) setTimeout(placeFocus, 0); // depois de o app desenhar a tela nova
+    });
+
+    // OK na busca: o foco vai direto para o primeiro resultado.
+    document.getElementById('search-form')?.addEventListener('submit', () => {
+        autoFocused = document.getElementById('search-input');
+        wanted = { keys: [], y: 0, until: Date.now() + 8000 };
+        setTimeout(placeFocus, 0); // depois de o teclado fechar
     });
 
     // Coloca o foco na tela nova; se o item desejado ainda não carregou, tenta de novo a cada mudança.

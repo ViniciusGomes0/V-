@@ -685,6 +685,12 @@ html.is-tv, .is-tv * { scroll-behavior: auto !important; }
 /* Teclado do V+ na TV */
 .tv-kbd { border: 0; padding: 0; background: transparent; max-width: none; }
 .tv-kbd::backdrop { background: rgba(0, 0, 0, .7); }
+.tv-kbd-side { margin: auto 16px auto auto; }
+.tv-kbd-side::backdrop { background: transparent; }
+.tv-kbd-side .tv-kbd-box { width: 370px; padding: 16px 12px; box-shadow: 0 0 40px #000; }
+.tv-kbd-side .tv-kbd-row button { width: 30px; margin: 0 2px; padding: 0; }
+.tv-kbd-side .tv-kbd-wide button { width: auto; padding: 0 9px; font-size: 14px; }
+.tv-kbd-side .tv-kbd-wide .tv-kbd-space { width: 80px; }
 .tv-kbd-box { background: #1a1530; border: 1px solid #3a2f66; border-radius: 16px; padding: 20px 24px; width: 620px; }
 .tv-kbd-label { color: var(--muted); font-size: 14px; margin-bottom: 6px; }
 .tv-kbd-text { background: #0e0b1c; border-radius: 10px; padding: 10px 14px; font-size: 22px; min-height: 30px; margin-bottom: 14px; color: #fff; white-space: pre; overflow: hidden; }

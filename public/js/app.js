@@ -337,11 +337,13 @@ const screens = {
     },
 
     search(root, r) {
-        document.getElementById('search-input').value = r.query;
+        const input = document.getElementById('search-input');
+        if (input.value.trim() !== r.query) input.value = r.query; // não apaga o espaço que acabou de ser digitado
         root.innerHTML = `<div class="page"><h1 class="page-title" id="search-title"></h1><div id="rows"></div></div>`;
         const rowsEl = root.querySelector('#rows');
         return {
             update(state) {
+                // A tela fica montada enquanto a pessoa digita: o título acompanha a busca.
                 root.querySelector('#search-title').textContent = state.search.query ? t('search.resultsFor', { q: state.search.query }) : t('search.prompt');
                 if (state.ctx.ready && !state.ctx.addons.some((a) => a.manifest.catalogs.length)) { rowsEl.innerHTML = emptyAddonsHint(); return; }
                 patchList(rowsEl, state.search.rows, (row) => row.key, (row) => catalogRow(row, state.ctx.library));
@@ -733,10 +735,29 @@ document.addEventListener('change', (e) => {
     if (e.target.dataset.action === 'select-season') store.dispatch({ type: 'SelectSeason', season: Number(e.target.value) });
 });
 
+// Busca enquanto digita (vale também para o teclado da TV): os resultados aparecem sem dar Enter.
+const searchInput = document.getElementById('search-input');
+let searchTimer = null;
+function goSearch() {
+    clearTimeout(searchTimer);
+    const q = searchInput.value.trim();
+    const onSearch = route.name === 'search';
+    // Com 1 letra ainda não busca; campo apagado só limpa a tela de resultados.
+    if (q.length < 2 && !(onSearch && !q)) return;
+    const hash = `#/search?q=${encodeURIComponent(q)}`;
+    // Cada letra troca o endereço no lugar: "Voltar" sai da busca de uma vez.
+    if (onSearch) location.replace(hash);
+    else location.hash = hash;
+}
+searchInput.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(goSearch, 350);
+});
+// Saiu da tela antes de a espera acabar (clicou num filme): não puxa a pessoa de volta.
+window.addEventListener('hashchange', () => clearTimeout(searchTimer));
 document.getElementById('search-form').addEventListener('submit', (e) => {
     e.preventDefault();
-    const q = document.getElementById('search-input').value.trim();
-    if (q) location.hash = `#/search?q=${encodeURIComponent(q)}`;
+    goSearch();
 });
 
 // ---------------------------------------------------------------------------

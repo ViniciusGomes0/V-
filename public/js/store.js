@@ -225,10 +225,16 @@ export function update(state, msg) {
             const query = msg.query.trim();
             if (!query) return { state: { ...state, search: { query: '', rows: [] } }, effects: [] };
             const reqId = nextReq();
-            const rows = catalogRows(searchCatalogs(state.ctx.addons), { search: query });
+            // Digitando, os resultados anteriores ficam na tela até os novos chegarem (nada pisca).
+            const old = new Map(state.search.rows.map((r) => [r.key, r]));
+            const rows = catalogRows(searchCatalogs(state.ctx.addons), { search: query }).map((r) => {
+                const prev = old.get(r.key);
+                return prev?.status === 'ready' ? { ...r, status: 'ready', metas: prev.metas, stale: true } : r;
+            });
             if (titlesEnabled) {
-                // Primeira linha: títulos no idioma escolhido (Wikidata), ex.: "homem-aranha".
-                rows.unshift({
+                // Última linha: títulos no idioma escolhido (Wikidata), ex.: "homem-aranha".
+                // Fica no fim porque com a palavra pela metade ela traz resultados soltos.
+                rows.push({
                     key: `wikidata|${query}`,
                     addon: { transportUrl: 'wikidata', manifest: { name: 'Wikidata' } },
                     catalog: { type: 'movie', id: 'wikidata-search' },
@@ -248,10 +254,10 @@ export function update(state, msg) {
             if (msg.metas) requestTitles(msg.metas.slice(0, 40).map((m) => m.id));
             const rows = section.rows.map((row) => {
                 if (row.key !== msg.key) return row;
-                const hadData = row.status === 'ready' && row.metas.length;
+                const hadData = row.status === 'ready' && row.metas.length && !row.stale; // stale = da busca anterior
                 if (msg.error) return hadData ? row : { ...row, status: 'error', error: msg.error }; // falha na atualização: mantém a lista anterior
                 if (row.status === 'ready' && sameIds(row.metas, msg.metas)) return row; // nada mudou: não redesenha
-                return { ...row, status: 'ready', metas: msg.metas };
+                return { ...row, status: 'ready', metas: msg.metas, stale: false };
             });
             return { state: { ...state, [msg.scope]: { ...section, rows } }, effects: [] };
         }
