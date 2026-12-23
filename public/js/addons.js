@@ -168,14 +168,35 @@ export function searchCatalogs(addons) {
 }
 
 // ---------------------------------------------------------------------------
-// Ponte com a fonte (app do Windows): o servidor local lê o vídeo por nós, com uma conexão só
-// e cache (veja /src/* no server.js).
+// Ponte com a fonte: alguém lê o vídeo por nós, com uma conexão só e cache. No app do Windows é
+// o servidor local (veja /src/* no server.js); na TV box é o próprio app (SourceBridge.java, 1.0.8+).
 // ---------------------------------------------------------------------------
-export const hasBridge = () => document.body.classList.contains('has-bridge');
+export const hasTvBridge = () => typeof window.VPlusTV?.openSource === 'function';
+export const hasBridge = () => hasTvBridge() || document.body.classList.contains('has-bridge');
+
+const tvRequests = new Map(); // pedido → resolve
+let tvRequestId = 0;
+function openTvBridge(direct, headers, signal) {
+    window.vplusSource = window.vplusSource || ((id, result) => {
+        const done = tvRequests.get(id);
+        tvRequests.delete(id);
+        if (done) done(result);
+    });
+    return new Promise((resolve, reject) => {
+        const id = String(++tvRequestId);
+        if (signal) signal.addEventListener('abort', () => { tvRequests.delete(id); reject(new Error('cancelado')); });
+        tvRequests.set(id, (r) => {
+            if (r.err) reject(new Error(r.err));
+            else resolve(r.url ? { url: r.url, id: null } : { url: direct, id: null }); // HLS ou host sem saltos
+        });
+        window.VPlusTV.openSource(id, JSON.stringify({ url: direct, headers: { 'User-Agent': navigator.userAgent, ...headers } }));
+    });
+}
 
 /** Abre a fonte no servidor local. Devolve o endereço que o <video> usa. */
 export async function openBridge(stream, signal) {
     const direct = safeUrl(stream.url);
+    if (hasTvBridge()) return openTvBridge(direct, stream.behaviorHints?.proxyHeaders?.request, signal);
     const resp = await fetch('/src/open', {
         method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: direct, headers: stream.behaviorHints?.proxyHeaders?.request })

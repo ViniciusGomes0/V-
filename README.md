@@ -140,7 +140,7 @@ sem internet, abre a cópia guardada) e os ícones `icon-maskable-512.png` e `ap
 
 ## Na TV box (BTV, Android TV)
 
-O app **V+ TV** (`tv-app/`) é um APK de ~30 KB que abre o site em tela cheia, já no **modo TV**:
+O app **V+ TV** (`tv-app/`) é um APK pequeno que lê a fonte do vídeo (`SourceBridge.java`) e abre o site em tela cheia, já no **modo TV**:
 tudo pelo controle remoto, sem mouse. Como ele só abre o site, cada deploy na Vercel chega na TV na hora.
 Só é preciso gerar um APK novo se mudar o código Android (`tv-app/`).
 

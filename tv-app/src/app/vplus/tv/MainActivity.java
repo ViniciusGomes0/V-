@@ -49,6 +49,7 @@ public class MainActivity extends Activity {
     private static final int MIN_CHROME = 80;
 
     private WebView web;
+    private final SourceBridge sources = new SourceBridge();
     private String home;
     private String homeHost;
     private long lastBackAt;
@@ -401,6 +402,19 @@ public class MainActivity extends Activity {
             }).start();
         }
 
+        /**
+         * Abre a fonte do vídeo pela ponte (SourceBridge): uma conexão só com o host, índice e
+         * leitura adiantados. A resposta vai para window.vplusSource(pedido, resultado).
+         */
+        @JavascriptInterface
+        public void openSource(final String request, final String json) {
+            sources.open(json, result -> runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                web.evaluateJavascript("window.vplusSource&&window.vplusSource("
+                        + org.json.JSONObject.quote(request) + "," + result + ")", null);
+            }));
+        }
+
         @JavascriptInterface
         public String version() {
             return versionName();
@@ -494,6 +508,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        sources.shutdown();
         web.destroy();
         super.onDestroy();
     }

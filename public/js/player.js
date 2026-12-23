@@ -1,7 +1,7 @@
 // Player — o papel do stremio-video: converte o Stream do addon numa URL tocável
 // (direta, HLS, torrent via streaming server, YouTube) e reporta progresso.
 
-import { fetchResource, resourceUrl, supports, streamKind, hasBridge, openBridge } from './addons.js';
+import { fetchResource, resourceUrl, supports, streamKind, hasBridge, hasTvBridge, openBridge } from './addons.js';
 import { isTv } from './tv.js';
 import { esc, safeUrl, formatTime, encodePayload } from './util.js';
 import { pickSimilarStream, findNextEpisode } from './episodes.js';
@@ -214,6 +214,9 @@ export function mountPlayer(root, payload, store) {
     let sourceInfo = null; // codecs reais do arquivo (app do Windows)
     let triedTranscode = false;
     let mediaUrl = null;
+    let viaTvBridge = false; // o vídeo está vindo pela ponte do app da TV
+    const BRIDGE_OK_KEY = 'vplus.tvBridgeOk';
+    const bridgeWorks = () => { try { return !!localStorage.getItem(BRIDGE_OK_KEY); } catch { return false; } };
 
     async function attach(url, startAt = 0) {
         hls?.destroy();
@@ -353,7 +356,11 @@ export function mountPlayer(root, payload, store) {
     // decodificador de vídeo). Por isso: paciência com a atual, no máximo UMA alternativa em
     // paralelo e um limite de trocas, para nunca ficar procurando sem fim.
     const RACE_AFTER_MS = 10000;
-    const HARD_SWITCH_MS = 25000;
+    // Na TV sem a ponte o navegador faz 3 ou 4 pedidos em sequência (começo, índice no fim, volta,
+    // ponto onde parou), cada um paga a demora do host, e não avisa nada até terminar. Trocar aos
+    // 25 s derrubava a fonte que estava quase começando, e a próxima recomeçava tudo do zero.
+    const HARD_SWITCH_MS = isTv && !hasBridge() ? 55000 : 25000; // sem nenhum sinal por este tempo: troca
+    const MAX_START_MS = 75000;      // chegando dados, mas sem começar
     const MAX_START_TRIES = 4;       // fontes testadas até o filme começar
     const GIVE_UP_MS = 75000;        // tempo total procurando, somando as trocas
     const MAX_SLOW_SWITCHES = 2;     // trocas por lentidão no meio do mesmo filme
@@ -405,10 +412,11 @@ export function mountPlayer(root, payload, store) {
     let everPlayed = false;
     let switching = false;
     let lastSign = Date.now();
-    ['loadedmetadata', 'loadeddata', 'canplay', 'seeked'].forEach((ev) => video.addEventListener(ev, () => { lastSign = Date.now(); }));
+    ['progress', 'loadedmetadata', 'loadeddata', 'canplay', 'seeked'].forEach((ev) => video.addEventListener(ev, () => { lastSign = Date.now(); }));
     video.addEventListener('waiting', () => { if (everPlayed && !video.seeking) waitingSince = Date.now(); });
     video.addEventListener('playing', () => {
         everPlayed = true;
+        if (viaTvBridge) { try { localStorage.setItem(BRIDGE_OK_KEY, '1'); } catch { /* sem armazenamento */ } }
         stopRace();
         playerEl.classList.remove('is-loading');
         if (!waitingSince) return;
@@ -626,7 +634,8 @@ export function mountPlayer(root, payload, store) {
             const now = Date.now();
             if (now - attachedAt > RACE_AFTER_MS) startRace();
             // Convertendo: o primeiro pedaço demora mais, e trocar de fonte recomeçaria tudo.
-            if (now - lastSign > (triedTranscode ? 75000 : HARD_SWITCH_MS)) switchSource('slow', giveUp);
+            if (now - lastSign > (triedTranscode ? 75000 : HARD_SWITCH_MS)
+                || (!triedTranscode && now - attachedAt > MAX_START_MS)) switchSource('slow', giveUp);
         } else if (waitingSince && !video.paused) {
             const ms = Date.now() - waitingSince;
             if (ms > RACE_AFTER_MS && slowLeft()) startRace();
@@ -730,6 +739,13 @@ export function mountPlayer(root, payload, store) {
             return;
         }
         const code = video.error?.code;
+        // Navegador da TV que não deixa ler da ponte (nunca funcionou neste aparelho): usa o endereço original.
+        if (viaTvBridge && !everPlayed && !bridgeWorks()) {
+            viaTvBridge = false;
+            mediaUrl = safeUrl(stream.url);
+            attach(mediaUrl).catch(onFatal);
+            return;
+        }
         const err = new Error({ 2: t('player.errNetwork'), 3: t('player.errDecode'), 4: t('player.errFormat') }[code] || t('player.errUnknown'));
         if (code === 2 && !switching) { switchSource('dead', () => onFatal(err)); return; }
         onFatal(err);
@@ -1091,6 +1107,7 @@ export function mountPlayer(root, payload, store) {
                     if (destroyed || !opened) return;
                     if (opened.stream !== stream) { goTo(opened.stream, 'dead'); return; } // já aberta: começa na hora
                     mediaUrl = opened.url;
+                    viaTvBridge = hasTvBridge() && mediaUrl !== direct;
                     if (opened.id) checkCodecs(opened.id);
                 } else mediaUrl = stream.behaviorHints?.proxyHeaders && online ? proxiedUrl(serverUrl, direct, stream.behaviorHints.proxyHeaders) : direct;
             } else if (kind === 'torrent') {
