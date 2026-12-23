@@ -315,9 +315,16 @@ function showOffline() {
     });
 }
 
+// Lista pedida antes da hora (junto com os addons da conta), para a tela de perfis abrir sem espera.
+let early = null;
+export function preloadProfiles() {
+    early = fetchProfiles();
+}
+
 // Devolve o perfil escolhido. Ao abrir o app a pessoa escolhe; recarregar a página mantém o perfil.
 export async function chooseProfile() {
-    let info = await fetchProfiles();
+    let info = await (early || fetchProfiles());
+    early = null;
     while (!info) {
         await showOffline();
         info = await fetchProfiles();

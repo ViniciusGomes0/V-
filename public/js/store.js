@@ -9,7 +9,7 @@ import {
 import { BOARD_LAYOUT, CINEMETA_ID, LEADING_ROWS } from './board-layout.js';
 import { t } from './i18n.js';
 import { requestTitles, searchLocalized, titlesEnabled } from './titles.js';
-import { loadInTheaters } from './releases.js';
+import { loadInTheaters, recentMovies } from './releases.js';
 
 const STORAGE = {
     addons: 'vplus.addons',
@@ -109,6 +109,28 @@ function fetchRowsEffect(scope, rows, reqId) {
                 .catch((error) => dispatch({ type: 'CatalogLoaded', scope, reqId, key: row.key, error: error.message }));
         });
     };
+}
+
+/**
+ * Enquanto a abertura toca (e antes de saber quem é a pessoa): já pede os manifests e as primeiras
+ * linhas do Início. Nada muda no estado; as respostas ficam no cache de addons.js e, quando o app
+ * faz os mesmos pedidos de verdade, elas já chegaram (ou já estão a caminho).
+ */
+const WARM_ROWS = 8;
+export async function warmBoard() {
+    const saved = load(STORAGE.addons, []);
+    const urls = saved.length ? saved.map((a) => a.transportUrl) : DEFAULT_ADDON_URLS;
+    const manifests = Promise.all(urls.map((transportUrl) => fetchManifest(transportUrl)
+        .then((manifest) => ({ transportUrl, manifest }))
+        .catch(() => null)));
+    // Já abriu antes neste aparelho: usa os manifests guardados e nem espera os novos.
+    const ready = saved.length && saved.every((a) => a.manifest);
+    const addons = ready ? saved : (await manifests).filter(Boolean);
+    const cinemeta = addons.find((a) => a.manifest.id === CINEMETA_ID);
+    if (cinemeta) recentMovies(cinemeta).catch(() => {}); // primeira linha: "Nos cinemas"
+    boardPairs(addons).filter((p) => !p.load).slice(0, WARM_ROWS).forEach(({ addon, catalog, extra }) => {
+        fetchResource(addon, 'catalog', catalog.type, catalog.id, extra).catch(() => {});
+    });
 }
 
 function streamsEffect(addons, type, videoId, reqId) {

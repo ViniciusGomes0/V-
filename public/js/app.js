@@ -1,7 +1,7 @@
 // V+ — telas e roteamento (o papel do stremio-web: só desenha o estado do store).
 
 import { isTv } from './tv.js'; // antes de tudo: liga o modo TV (controle remoto)
-import { createStore } from './store.js';
+import { createStore, warmBoard } from './store.js';
 import { streamKind, hasResource, fetchResource, supports, warmSource, CINEMETA_URL } from './addons.js';
 import { esc, safeUrl, encodePayload, decodePayload, patchList, formatTime } from './util.js';
 import { mountPlayer } from './player.js';
@@ -10,7 +10,7 @@ import { t, lang, LANGS, setLang, applyStaticTranslations, formatDate } from './
 import { displayName, requestTitles, onTitles } from './titles.js';
 import { showsOnlySound } from './codecs.js';
 import { requireLogin } from './auth.js';
-import { chooseProfile, startLibrarySync } from './profiles.js';
+import { chooseProfile, preloadProfiles, startLibrarySync } from './profiles.js';
 import { pullAccountAddons, watchAddonChanges } from './addon-sync.js';
 
 const store = createStore();
@@ -944,16 +944,30 @@ window.vplus = { store, hasResource };
 // Nada do app roda antes de a pessoa entrar com o código de acesso (veja auth.js).
 // Função async em vez de "await" solto no módulo: TV box com navegador antigo (Chrome < 89) não entende o solto.
 (async () => {
+    const splashDone = window.vplusSplash ? window.vplusSplash.done : Promise.resolve();
+    warmBoard().catch(() => {}); // a abertura está tocando: os addons já vão respondendo
     await requireLogin();
+    preloadProfiles();
     // Addons são da conta: o que foi configurado em outro aparelho já vale aqui (veja addon-sync.js).
     await pullAccountAddons(store);
     watchAddonChanges(store);
     // Depois do código, "Quem está assistindo?": cada perfil tem a sua biblioteca (veja profiles.js).
-    const profile = await chooseProfile();
+    const choosing = chooseProfile();
+    // O Início já se monta por baixo da tela de perfis (só depois da abertura, para a animação não
+    // engasgar na TV box). Outras telas esperam o perfil: um filme não pode começar a tocar escondido.
+    let started = false;
+    const startApp = () => {
+        if (started) return;
+        started = true;
+        store.dispatch({ type: 'Init' });
+    };
+    splashDone.then(() => { if (route.name === 'board') startApp(); });
+    const profile = await choosing;
     startLibrarySync(profile, store);
 
     render();
-    store.dispatch({ type: 'Init' });
+    startApp();
+    document.documentElement.classList.add('app-ready'); // libera a abertura, se ainda estiver na tela
     startAutoRefresh();
 })();
 

@@ -43,7 +43,7 @@ function latestYear(cinemeta) {
 }
 
 /** Filmes lançados recentemente, do mais popular para o menos. */
-async function recentMovies(cinemeta) {
+export async function recentMovies(cinemeta) {
     const year = latestYear(cinemeta);
     const queries = [
         ['top', {}], ['top', { skip: 50 }], ['top', { skip: 100 }],

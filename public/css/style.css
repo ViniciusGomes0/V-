@@ -701,3 +701,56 @@ html.is-tv, .is-tv * { scroll-behavior: auto !important; }
 .tv-kbd-wide .tv-kbd-space { width: 180px; }
 .tv-kbd-row .tv-kbd-ok { background: var(--accent); font-weight: 700; }
 .tv-kbd-row button:focus { outline: none; background: #fff; color: #120e24; box-shadow: 0 0 0 3px #fff; }
+
+/* ---------- abertura (js/splash.js) ---------- */
+/* Só transform e opacity: a placa de vídeo anima sozinha, mesmo com a TV box ocupada carregando o app. */
+/* Os atrasos (.30s e .74s) são os das batidas do som em splash.js. */
+#splash { display: none; }
+.splash-on, .splash-on body { overflow: hidden; }
+.splash-on #splash {
+    position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 2000;
+    display: flex; align-items: center; justify-content: center; overflow: hidden; background: #07040f;
+}
+.splash-stage { position: relative; width: min(56vw, 52vh, 400px); height: min(56vw, 52vh, 400px); will-change: transform, opacity; }
+.splash-stage > * { position: absolute; top: 0; left: 0; width: 100%; height: 100%; opacity: 0; will-change: transform, opacity; }
+.splash-glow {
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(160, 82, 255, .6), rgba(122, 22, 255, .26) 38%, rgba(122, 22, 255, 0) 70%);
+}
+.splash-ring { border-radius: 50%; border: 3px solid #d43cff; transform-origin: 50% 50%; }
+.splash-plus { transform-origin: 84.5% 32.5%; }
+.splash-play .splash-v { animation: splash-v .5s .12s cubic-bezier(.2, .8, .3, 1) both; }
+.splash-play .splash-plus { animation: splash-plus .5s .56s cubic-bezier(.2, .8, .3, 1) both; }
+.splash-play .splash-ring { animation: splash-ring .9s .74s ease-out forwards; }
+.splash-play .splash-glow { animation: splash-glow 1.5s .3s ease-out both, splash-wait 1.6s 1.8s ease-in-out infinite alternate; }
+.splash-play .splash-stage { animation: splash-drift 7s linear both; }
+.splash-out #splash { animation: splash-fade .45s ease-in both; pointer-events: none; }
+.splash-out .splash-stage { animation: splash-out .45s ease-in both; }
+@keyframes splash-v {
+    0% { opacity: 0; transform: scale(2.6); }
+    36% { opacity: 1; transform: scale(.93); }
+    100% { opacity: 1; transform: none; }
+}
+@keyframes splash-plus {
+    0% { opacity: 0; transform: scale(3) rotate(-90deg); }
+    36% { opacity: 1; transform: scale(.85) rotate(0deg); }
+    65% { opacity: 1; transform: scale(1.12) rotate(0deg); }
+    100% { opacity: 1; transform: none; }
+}
+@keyframes splash-ring { 0% { opacity: .9; transform: scale(.5); } 100% { opacity: 0; transform: scale(2.4); } }
+@keyframes splash-glow {
+    0% { opacity: 0; transform: scale(.6); }
+    12% { opacity: .55; transform: scale(1.2); }
+    28% { opacity: .35; transform: scale(1.3); }
+    38% { opacity: 1; transform: scale(2.1); }
+    100% { opacity: .6; transform: scale(1.8); }
+}
+@keyframes splash-wait { from { opacity: .6; transform: scale(1.8); } to { opacity: .95; transform: scale(2); } }
+@keyframes splash-drift { from { transform: scale(1); } to { transform: scale(1.1); } }
+@keyframes splash-out { from { transform: scale(1.04); } to { transform: scale(3.2); } }
+@keyframes splash-fade { 0%, 25% { opacity: 1; } 100% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+    .splash-play .splash-stage, .splash-out .splash-stage, .splash-play .splash-ring { animation: none; }
+    .splash-play .splash-v, .splash-play .splash-plus, .splash-play .splash-glow { animation: splash-in .5s .2s both; }
+}
+@keyframes splash-in { from { opacity: 0; } to { opacity: 1; } }
