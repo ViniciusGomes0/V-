@@ -234,13 +234,16 @@ export function mountPlayer(root, payload, store) {
             return;
         }
         playerEl.classList.add('is-loading');
-        if (isHlsUrl(url) && !video.canPlayType('application/vnd.apple.mpegurl')) {
+        // Na TV box o HLS nativo fica na menor qualidade; pela ponte dá para usar o hls.js.
+        if (isHlsUrl(url) && (viaTvBridge || !video.canPlayType('application/vnd.apple.mpegurl'))) {
             const Hls = await loadHlsJs();
             if (destroyed) return;
             if (!Hls.isSupported()) throw new Error('HLS não suportado neste navegador.');
             // Convertendo aqui: um pedaço pode levar mais que os 10 s padrão para ficar pronto.
             const patient = convertId ? { fragLoadPolicy: { default: { maxTimeToFirstByteMs: 60000, maxLoadTimeMs: 120000, timeoutRetry: { maxNumRetry: 2, retryDelayMs: 0, maxRetryDelayMs: 0 }, errorRetry: { maxNumRetry: 3, retryDelayMs: 1000, maxRetryDelayMs: 8000 } } } } : {};
-            hls = new Hls({ ...patient, ...(startAt > 0 ? { startPosition: startAt } : {}) });
+            // TV box: pouca memória, e já começa na qualidade boa em vez de subir aos poucos.
+            const tvBox = viaTvBridge ? { backBufferLength: 20, maxBufferLength: 40, maxMaxBufferLength: 60, maxBufferSize: 40e6, abrEwmaDefaultEstimate: 5e6 } : {};
+            hls = new Hls({ ...patient, ...tvBox, ...(startAt > 0 ? { startPosition: startAt } : {}) });
             let mediaFixes = 0;
             hls.on(Hls.Events.FRAG_LOADED, () => { lastSign = Date.now(); });
             hls.on(Hls.Events.ERROR, (_, data) => {
@@ -454,7 +457,9 @@ export function mountPlayer(root, payload, store) {
         if (playedFrom < 0) { playedFrom = video.currentTime; return; }
         if (video.currentTime - playedFrom < 4) return;
         const frames = video.webkitDecodedFrameCount;
-        const hasPicture = video.videoWidth > 0 && !(typeof frames === 'number' && frames === 0);
+        // No HLS nativo do Android os contadores ficam sempre em 0, até o do som: aí vale só a largura.
+        const counting = frames > 0 || !(video.webkitAudioDecodedByteCount === 0);
+        const hasPicture = video.videoWidth > 0 && !(typeof frames === 'number' && frames === 0 && counting);
         if (hasPicture) {
             picChecked = true;
             clearInterval(picCheck);
@@ -1070,7 +1075,9 @@ export function mountPlayer(root, payload, store) {
                 running.set(s, ctrl);
                 openBridge(s, ctrl.signal).then((r) => {
                     running.delete(s);
-                    const doubtful = r.unstable || (r.unverified && s !== stream);
+                    // Outro idioma (legendado no lugar do dublado) também só entra se não houver do mesmo.
+                    const a = AUDIO(s), b = AUDIO(stream);
+                    const doubtful = r.unstable || (a !== b && a !== 'dual' && b !== 'dual') || (r.unverified && s !== stream);
                     if (!doubtful || settledFor.has(s.url)) { finish(resolve, { ...r, stream: s }); return; }
                     if (done) return;
                     if (!reserve) {
@@ -1082,6 +1089,7 @@ export function mountPlayer(root, payload, store) {
                 }, (e) => {
                     running.delete(s);
                     if (s === stream) firstError = e;
+                    if (e.noPicture) markNoPicture(s); // da próxima vez nem começa por ela
                     if (!done) more(OPEN_AT_ONCE); // falhou: testa várias de uma vez e fica com a mais rápida
                 });
             };
@@ -1130,7 +1138,7 @@ export function mountPlayer(root, payload, store) {
                 else if (hasBridge()) {
                     connecting(t('player.connecting'));
                     // As alternativas já foram testadas aqui dentro: falhou tudo, avisa (não recomeça a rodada).
-                    const opened = await openFirst().catch((e) => { giveUp(e); return null; });
+                    const opened = await openFirst().catch((e) => { if (e.noPicture && !destroyed) { mediaUrl = direct; noPictureMessage(); } else giveUp(e); return null; });
                     if (destroyed || !opened) return;
                     if (opened.stream !== stream) { goTo(opened.stream, 'opened'); return; } // já aberta: começa na hora
                     mediaUrl = opened.url;

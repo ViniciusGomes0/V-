@@ -5,6 +5,7 @@ import android.util.Log;
 import org.json.JSONObject;
 
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -14,6 +15,9 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URL;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -43,6 +47,7 @@ final class SourceBridge {
     interface Callback { void done(JSONObject result); }
 
     private static final String TAG = "VPlusFonte";
+    private static final String CORS = "Access-Control-Allow-Origin: *"; // o endereço já é secreto (id da fonte)
     private static final int CHUNK = 1024 * 1024;
     private static final int NEAR = 2;          // conexão a até 2 MB do pedido: esperar é mais rápido que abrir outra
     private static final int IDLE_AHEAD = 6;    // sem ninguém lendo: só o começo, para já sair tocando
@@ -74,6 +79,7 @@ final class SourceBridge {
     private static final class Chunk {
         final byte[] buf;
         int have;
+        int looked; // até onde checkPicture já olhou
         long at = now();
         Chunk(int len) { buf = new byte[len]; }
     }
@@ -86,6 +92,9 @@ final class SourceBridge {
         long size, lastAt = now(), errorAt;
         boolean ranged, opened, closed;
         boolean boost = true;   // o host aceita mais de uma conexão (até prova em contrário)
+        boolean hls;            // lista de pedaços (m3u8): o hls.js do site toca, e nós buscamos por ele
+        final Map<String, String> lists = new HashMap<>(); // listas HLS já lidas (as que não mudam)
+        final Set<String> skip = new HashSet<>();          // formatos de vídeo que este WebView não mostra
         boolean unstable;       // derruba a conexão logo no começo: só serve se não houver outra
         boolean oneShot;        // o endereço final vale uma vez só: reusar é perder tempo
         long finalAt;
@@ -101,8 +110,13 @@ final class SourceBridge {
     }
 
     /** Falha definitiva (404, página no lugar do vídeo): não adianta tentar de outro jeito. */
-    private static final class DeadException extends IOException {
+    private static class DeadException extends IOException {
         DeadException(String m) { super(m); }
+    }
+
+    /** O arquivo está bom, mas este aparelho tocaria só o som. */
+    private static final class NoPictureException extends DeadException {
+        NoPictureException(String codec) { super("o vídeo está num formato que este aparelho não mostra (" + codec + ")"); }
     }
 
     SourceBridge() {
@@ -128,6 +142,7 @@ final class SourceBridge {
                     s.lastAt = now();
                     if (s.failure != null) out = s.failure;
                     else if (s.closed) out.put("err", "cancelado");
+                    else if (s.hls) out.put("url", "http://127.0.0.1:" + ensureServer() + "/hls/" + s.id + ".m3u8").put("hls", true);
                     else if (!s.ranged) out.put("direct", true); // HLS ou host sem saltos: endereço original
                     else out.put("url", "http://127.0.0.1:" + ensureServer() + "/src/" + s.id).put("size", s.size).put("unstable", s.unstable);
                 }
@@ -171,6 +186,8 @@ final class SourceBridge {
             s.key = key;
             s.url = url;
             s.headers.putAll(headers);
+            org.json.JSONArray skip = req.optJSONArray("skip");
+            for (int i = 0; skip != null && i < skip.length(); i++) s.skip.add(skip.optString(i));
             byte[] rnd = new byte[16];
             new SecureRandom().nextBytes(rnd);
             StringBuilder id = new StringBuilder();
@@ -180,6 +197,7 @@ final class SourceBridge {
             // Fontes demais (ou esquecidas): fecha as que ninguém está lendo, da mais antiga para a mais nova.
             for (Source old : new ArrayList<>(sources.values())) {
                 if (old == s || !old.opened || !old.readers.isEmpty()) continue;
+                if (old.hls && now() - old.lastAt < KEEP_MS) continue; // não ocupa memória e pode estar tocando
                 if (sources.size() > MAX_SOURCES || now() - old.lastAt > KEEP_MS) close(old);
             }
         }
@@ -199,8 +217,12 @@ final class SourceBridge {
             if (type.contains("text/html") || type.contains("application/json")) { c.disconnect(); throw new DeadException("a fonte devolveu uma página, não um vídeo"); }
             Matcher m = Pattern.compile("/(\\d+)\\s*$").matcher(String.valueOf(c.getHeaderField("Content-Range")));
             long total = m.find() ? Long.parseLong(m.group(1)) : 0;
-            if (code != 206 || total <= 0 || type.contains("mpegurl")) {
+            boolean list = type.contains("mpegurl") || c.getURL().getPath().toLowerCase(Locale.US).endsWith(".m3u8");
+            if (list) {
+                checkHls(s, c);
+            } else if (code != 206 || total <= 0) {
                 c.disconnect();
+                if (type.contains("mp2t")) throw new NoPictureException("MPEG-TS");
             } else {
                 Fetcher f;
                 synchronized (lock) {
@@ -219,6 +241,7 @@ final class SourceBridge {
                         boolean mp4 = new String(b, 4, 4, "ISO-8859-1").equals("ftyp");
                         boolean mkv = u32(b, 0) == 0x1a45dfa3L;
                         s.type = mp4 ? "video/mp4" : mkv ? "video/x-matroska" : type.startsWith("video/") ? type : "application/octet-stream";
+                        checkPicture(s, 0, 0);
                         long index = mp4 ? mp4Index(b, s.chunks.get(0).have) : mkv ? mkvCues(b, s.chunks.get(0).have) : -1;
                         int n = (int) (index / CHUNK);
                         // Índice longe do começo: já busca, sem esperar o player pedir.
@@ -230,7 +253,8 @@ final class SourceBridge {
                             // Só conta como aberta com o índice aqui: na corrida entre fontes, ganha a que toca
                             // antes, e não a que respondeu antes e depois se arrasta.
                             for (int p = n; p < n + count && !s.closed && now() - t0 < INDEX_WAIT_MS; ) {
-                                if (full(s, p)) { p++; continue; }
+                                if (p == n) checkPicture(s, n, (int) (index % CHUNK)); // antes de baixar o índice todo
+                                if (full(s, p)) { if (p > n) checkPicture(s, p, 0); p++; continue; }
                                 if (s.error != null) throw new DeadException(s.error);
                                 if (s.fetchers.isEmpty()) startFetcher(s, p, null).last = n + count - 1;
                                 hedge(s);
@@ -240,7 +264,10 @@ final class SourceBridge {
                         }
                         // Há host que responde na hora e corta toda conexão em 1–2 s: tocaria aos soluços.
                         long proof = now();
-                        while (!s.closed && s.boost && !full(s, PROOF_MB - 1) && exists(s, PROOF_MB) && now() - proof < PROOF_MS) lock.wait(250);
+                        while (!s.closed && s.boost && !full(s, PROOF_MB - 1) && exists(s, PROOF_MB) && now() - proof < PROOF_MS) {
+                            for (int i = 0; i < 4 && index < 0; i++) checkPicture(s, i, 0);
+                            lock.wait(250);
+                        }
                         if (s.closed) return;
                         s.unstable = !s.boost;
                     } else {
@@ -255,19 +282,167 @@ final class SourceBridge {
             try {
                 // Certificado que o Java recusa mas o WebView talvez aceite: deixa o <video> tentar direto.
                 if (e instanceof SSLException || e instanceof OutOfMemoryError) fail.put("direct", true);
-                else fail.put("err", e instanceof DeadException ? e.getMessage() : "a fonte não respondeu");
+                else fail.put("noPicture", e instanceof NoPictureException).put("err", e instanceof DeadException ? e.getMessage() : "a fonte não respondeu");
             } catch (Exception ignored) { /* nunca */ }
         }
         synchronized (lock) {
             s.failure = fail;
             s.opened = true;
             s.fedAt = now();
-            if (fail != null || !s.ranged) {
+            if (fail != null || !(s.ranged || s.hls)) {
                 stopFetchers(s);
                 sources.remove(s.id); // a próxima tentativa abre de novo
             }
             lock.notifyAll();
         }
+    }
+
+    /**
+     * Formato da imagem, lido do pedaço n a partir de "from". HEVC tocaria só o som neste WebView, e
+     * sem isto só dava para saber depois de baixar o índice e esperar o filme andar. (com o lock)
+     */
+    private void checkPicture(Source s, int n, int from) throws NoPictureException {
+        Chunk c = s.chunks.get(n);
+        if (c == null || s.skip.isEmpty()) return;
+        int first = Math.min(from + 64 * 1024, c.buf.length);
+        int to = c.have >= c.buf.length ? c.have : c.have >= first ? first : 0;
+        if (to <= c.looked) return; // cada pedaço é olhado duas vezes: o começo e, depois, inteiro
+        c.looked = to;
+        String codec = videoCodec(c.buf, from, to);
+        if (codec != null && s.skip.contains(codec)) throw new NoPictureException(codec.matches("hvc1|hev1") ? "HEVC" : codec);
+    }
+
+    private static String videoCodec(byte[] b, int from, int to) {
+        for (int p = from; p + 20 < to; p++) {
+            if (b[p] == 's' && b[p + 1] == 't' && b[p + 2] == 's' && b[p + 3] == 'd' && u32(b, p + 4) == 0) { // MP4
+                String t = new String(b, p + 16, 4, StandardCharsets.ISO_8859_1);
+                if (t.matches("avc[13]|hvc1|hev1|dvh1|dvhe|av01|vp09|mp4v")) return t;
+            } else if (b[p] == 'V' && b[p + 1] == '_' && b[p + 2] >= 'A' && b[p + 2] <= 'Z') { // MKV
+                String t = new String(b, p, 16, StandardCharsets.ISO_8859_1);
+                if (t.startsWith("V_MPEGH/ISO/HEVC")) return "hvc1";
+                if (t.startsWith("V_MPEG4/ISO/AVC")) return "avc1";
+                if (t.startsWith("V_MPEG4/ISO/A")) return "mp4v";
+                if (t.startsWith("V_AV1")) return "av01";
+            }
+        }
+        return null;
+    }
+
+    // ---------- HLS (m3u8) ----------
+    private static String text(InputStream in) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[16 * 1024];
+        for (int got; (got = in.read(buf)) > 0; ) {
+            out.write(buf, 0, got);
+            if (out.size() > 8 * CHUNK) throw new IOException("lista grande demais");
+        }
+        return out.toString("UTF-8");
+    }
+
+    /** Lê a lista (e a da maior qualidade, se houver várias): só abre se tiver mesmo pedaços de vídeo. */
+    private void checkHls(Source s, HttpURLConnection c) throws IOException {
+        String base = c.getURL().toString();
+        String body = text(c.getInputStream());
+        c.disconnect();
+        if (!body.trim().startsWith("#EXTM3U")) throw new DeadException("a fonte devolveu uma lista vazia");
+        s.lists.put(s.url, rewrite(s, body, base));
+        String best = null;
+        long rate = -1;
+        String[] lines = body.split("\\r?\\n");
+        for (int i = 0; i < lines.length; i++) {
+            if (!lines[i].startsWith("#EXT-X-STREAM-INF")) continue;
+            Matcher m = Pattern.compile("[:,]BANDWIDTH=(\\d+)").matcher(lines[i]);
+            long r = m.find() ? Long.parseLong(m.group(1)) : 0;
+            int u = i + 1;
+            while (u < lines.length && (lines[u].isEmpty() || lines[u].startsWith("#"))) u++;
+            if (u < lines.length && r > rate) { rate = r; best = new URL(new URL(base), lines[u].trim()).toString(); }
+        }
+        if (best != null) {
+            HttpURLConnection v = follow(s, best, -1, null);
+            if (v.getResponseCode() / 100 != 2) { v.disconnect(); throw new DeadException("a fonte respondeu HTTP " + v.getResponseCode()); }
+            String from = v.getURL().toString();
+            body = text(v.getInputStream());
+            v.disconnect();
+            if (body.contains("#EXT-X-ENDLIST")) s.lists.put(best, rewrite(s, body, from));
+        }
+        if (!body.contains("#EXTINF")) throw new DeadException("a fonte devolveu uma lista vazia");
+        s.hls = true;
+        s.type = "HLS";
+    }
+
+    /** Endereços da lista passam a apontar para cá (o host não deixa outro site ler direto). */
+    private String rewrite(Source s, String body, String base) throws IOException {
+        URL from = new URL(base);
+        StringBuilder out = new StringBuilder(body.length() * 2);
+        Pattern attr = Pattern.compile("URI=\"([^\"]+)\"");
+        for (String l : body.split("\\r?\\n")) {
+            if (l.startsWith("#")) {
+                Matcher m = attr.matcher(l);
+                if (m.find() && !m.group(1).startsWith("data:")) l = l.substring(0, m.start(1)) + local(s, new URL(from, m.group(1))) + l.substring(m.end(1));
+            } else if (!l.trim().isEmpty()) l = local(s, new URL(from, l.trim()));
+            out.append(l).append('\n');
+        }
+        return out.toString();
+    }
+
+    private static String local(Source s, URL u) throws IOException {
+        return "/hls/" + s.id + "?u=" + URLEncoder.encode(u.toString(), "UTF-8");
+    }
+
+    /** Pedido do hls.js: uma lista (reescrita) ou um pedaço do vídeo (repassado enquanto chega). */
+    private void serveHls(OutputStream out, String path, String range) throws IOException {
+        Matcher m = Pattern.compile("/hls/([0-9a-f]{32})(?:\\.m3u8|\\?u=(.+))").matcher(path);
+        Source s;
+        synchronized (lock) {
+            s = m.matches() ? sources.get(m.group(1)) : null;
+            if (s != null) s.lastAt = now();
+        }
+        if (s == null || !s.hls) { head(out, "404 Not Found", "Content-Length: 0", CORS); return; }
+        String url = m.group(2) == null ? s.url : URLDecoder.decode(m.group(2), "UTF-8");
+        String list;
+        synchronized (lock) { list = s.lists.get(url); }
+        if (list == null) {
+            HttpURLConnection c = null;
+            try {
+                for (int i = 0; ; i++) {
+                    try {
+                        c = follow(s, url, -1, null, range);
+                        if (c.getResponseCode() < 500 || i > 0) break;
+                    } catch (IOException e) {
+                        if (i > 0) { head(out, "502 Bad Gateway", "Content-Length: 0", CORS); return; }
+                    }
+                    if (c != null) c.disconnect();
+                }
+                int code = c.getResponseCode();
+                if (code / 100 != 2) { head(out, code + " Erro", "Content-Length: 0", CORS); return; }
+                String type = String.valueOf(c.getContentType()).toLowerCase(Locale.US);
+                if (type.contains("mpegurl") || c.getURL().getPath().toLowerCase(Locale.US).endsWith(".m3u8")) {
+                    String body = text(c.getInputStream());
+                    list = rewrite(s, body, c.getURL().toString());
+                    if (body.contains("#EXT-X-ENDLIST")) synchronized (lock) { s.lists.put(url, list); }
+                } else {
+                    String len = c.getHeaderField("Content-Length");
+                    String part = c.getHeaderField("Content-Range");
+                    head(out, code == 206 ? "206 Partial Content" : "200 OK", "Content-Type: video/mp2t", CORS, "Cache-Control: no-store",
+                            len == null ? "X-VPlus: 1" : "Content-Length: " + len, part == null ? "X-VPlus: 1" : "Content-Range: " + part);
+                    InputStream in = c.getInputStream();
+                    byte[] buf = new byte[32 * 1024];
+                    for (int got; (got = in.read(buf)) > 0; ) {
+                        out.write(buf, 0, got);
+                        s.received += got;
+                    }
+                    out.flush();
+                    return;
+                }
+            } finally {
+                if (c != null) c.disconnect();
+            }
+        }
+        byte[] b = list.getBytes(StandardCharsets.UTF_8);
+        s.received += b.length;
+        head(out, "200 OK", "Content-Type: application/vnd.apple.mpegurl", CORS, "Cache-Control: no-store", "Content-Length: " + b.length);
+        out.write(b);
+        out.flush();
     }
 
     private static long u32(byte[] b, int p) {
@@ -337,11 +512,16 @@ final class SourceBridge {
 
     /** Segue redirecionamentos à mão: o HttpURLConnection não passa de http para https. */
     private HttpURLConnection follow(Source s, String url, long start, Fetcher f) throws IOException {
+        return follow(s, url, start, f, "");
+    }
+
+    /** start < 0: sem Range (ou com o que o player pediu). */
+    private HttpURLConnection follow(Source s, String url, long start, Fetcher f, String range) throws IOException {
         URL u = new URL(url);
         String host = u.getHost();
         for (int i = 0; i < 8; i++) {
             HttpURLConnection c = (HttpURLConnection) u.openConnection();
-            if (f != null) f.conn = c; else s.opening = c;
+            if (f != null) f.conn = c; else if (!s.opened) s.opening = c;
             if (s.closed || (f != null && f.stop)) throw new IOException("cancelado");
             c.setInstanceFollowRedirects(false);
             c.setConnectTimeout(10000);
@@ -351,7 +531,8 @@ final class SourceBridge {
                 boolean secret = h.getKey().equalsIgnoreCase("authorization") || h.getKey().equalsIgnoreCase("cookie");
                 if (!secret || host.equalsIgnoreCase(u.getHost())) c.setRequestProperty(h.getKey(), h.getValue());
             }
-            c.setRequestProperty("Range", "bytes=" + start + "-");
+            if (start >= 0) range = "bytes=" + start + "-";
+            if (!range.isEmpty()) c.setRequestProperty("Range", range);
             c.setRequestProperty("Accept-Encoding", "identity");
             int code = c.getResponseCode();
             String to = c.getHeaderField("Location");
@@ -624,6 +805,11 @@ final class SourceBridge {
                 if (h.regionMatches(true, 0, "range:", 0, 6)) range = h.substring(6).trim();
             }
             OutputStream out = new BufferedOutputStream(sock.getOutputStream(), 64 * 1024);
+            if (req.length > 1 && req[0].equals("GET") && req[1].startsWith("/hls/")) {
+                sock.setTcpNoDelay(true);
+                serveHls(out, req[1], range);
+                return;
+            }
             boolean ok = req.length > 1 && (req[0].equals("GET") || req[0].equals("HEAD")) && req[1].startsWith("/src/");
             synchronized (lock) {
                 s = ok ? sources.get(req[1].substring(5)) : null;
@@ -747,7 +933,7 @@ final class SourceBridge {
 
     /** Bytes já recebidos do host pela fonte com este endereço local (-1 se não for daqui). */
     long received(String url) {
-        String id = url == null ? "" : url.substring(url.lastIndexOf('/') + 1);
+        String id = url == null ? "" : url.substring(url.lastIndexOf('/') + 1).replace(".m3u8", "");
         synchronized (lock) {
             Source s = sources.get(id);
             return s == null ? -1 : s.received;

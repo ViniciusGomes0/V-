@@ -174,6 +174,12 @@ export function searchCatalogs(addons) {
 export const hasTvBridge = () => typeof window.VPlusTV?.openSource === 'function';
 export const hasBridge = () => hasTvBridge() || document.body.classList.contains('has-bridge');
 
+// Formatos que este WebView não mostra: a ponte descarta a fonte já nos primeiros bytes do arquivo.
+let tvSkip = null;
+const cantShow = () => (tvSkip = tvSkip ?? Object.entries({
+    hvc1: 'hvc1.1.6.L120.90', hev1: 'hev1.1.6.L120.90', dvh1: 'dvh1.05.06', dvhe: 'dvhe.05.06', av01: 'av01.0.08M.08', mp4v: 'mp4v.20.9'
+}).filter(([, codec]) => !document.createElement('video').canPlayType(`video/mp4; codecs="${codec}"`)).map(([name]) => name));
+
 const tvRequests = new Map(); // pedido → resolve
 let tvRequestId = 0;
 function openTvBridge(direct, headers, signal) {
@@ -190,10 +196,10 @@ function openTvBridge(direct, headers, signal) {
             reject(new Error('cancelado'));
         });
         tvRequests.set(id, (r) => {
-            if (r.err) reject(new Error(r.err));
+            if (r.err) reject(Object.assign(new Error(r.err), { noPicture: !!r.noPicture }));
             else resolve(r.url ? { url: r.url, id: null, unstable: !!r.unstable } : { url: direct, id: null, unverified: true }); // HLS ou host sem saltos: a ponte não confere
         });
-        window.VPlusTV.openSource(id, JSON.stringify({ url: direct, headers: { 'User-Agent': navigator.userAgent, ...headers } }));
+        window.VPlusTV.openSource(id, JSON.stringify({ url: direct, skip: cantShow(), headers: { 'User-Agent': navigator.userAgent, ...headers } }));
     });
 }
 
