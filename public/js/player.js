@@ -18,6 +18,7 @@ const PROGRESS_INTERVAL_MS = 5000;
 // Vídeo que já ficou pronto na corrida entre fontes: a tela seguinte usa este mesmo elemento.
 // Antes ele era jogado fora e a fonte vencedora recomeçava do zero.
 let warm = null; // { url, video }
+const settledFor = new Set(); // fontes instáveis já aceitas por falta de outra: não procura de novo
 function takeWarm(url) {
     const w = warm;
     warm = null;
@@ -214,6 +215,7 @@ export function mountPlayer(root, payload, store) {
     let sourceInfo = null; // codecs reais do arquivo (app do Windows)
     let triedTranscode = false;
     let mediaUrl = null;
+    let bridgeBytes = 0;
     let viaTvBridge = false; // o vídeo está vindo pela ponte do app da TV
     const BRIDGE_OK_KEY = 'vplus.tvBridgeOk';
     const bridgeWorks = () => { try { return !!localStorage.getItem(BRIDGE_OK_KEY); } catch { return false; } };
@@ -362,6 +364,10 @@ export function mountPlayer(root, payload, store) {
     const HARD_SWITCH_MS = isTv && !hasBridge() ? 55000 : 25000; // sem nenhum sinal por este tempo: troca
     const MAX_START_MS = 75000;      // chegando dados, mas sem começar
     const MAX_START_TRIES = 4;       // fontes testadas até o filme começar
+    const OPEN_RACE_MS = hasTvBridge() ? 4000 : RACE_AFTER_MS; // na TV a ponte só responde com o filme pronto para tocar
+    const OPEN_AT_ONCE = hasTvBridge() ? 3 : 2; // fontes disputando ao mesmo tempo
+    const RESERVE_MS = 10000;        // com uma fonte instável na mão, quanto espera por uma melhor
+    const MAX_OPEN_TRIES = 10;       // com a ponte, fontes que ela pode tentar abrir numa rodada
     const GIVE_UP_MS = 75000;        // tempo total procurando, somando as trocas
     const MAX_SLOW_SWITCHES = 2;     // trocas por lentidão no meio do mesmo filme
     const searchAt = payload.searchAt || Date.now();
@@ -632,6 +638,9 @@ export function mountPlayer(root, payload, store) {
             // antes de começar (torrent precisa de tempo para achar peers: aí não corre)
             if (kind !== 'url') return;
             const now = Date.now();
+            // Ponte da TV: o <video> não avisa nada até ter o índice inteiro, mas ela sabe se está chegando.
+            const got = viaTvBridge ? window.VPlusTV.sourceBytes?.(mediaUrl) : 0;
+            if (got > bridgeBytes) { bridgeBytes = got; lastSign = now; }
             if (now - attachedAt > RACE_AFTER_MS) startRace();
             // Convertendo: o primeiro pedaço demora mais, e trocar de fonte recomeçaria tudo.
             if (now - lastSign > (triedTranscode ? 75000 : HARD_SWITCH_MS)
@@ -658,7 +667,8 @@ export function mountPlayer(root, payload, store) {
         if (switching || destroyed) return;
         switching = true;
         stopRace();
-        flash(t(reason === 'nopic' ? 'player.noPictureSwitch' : reason === 'dead' && !everPlayed ? 'player.autoSwitch' : 'player.slowSwitch', { s: alt.name || addonName || '' }));
+        // Escolhida antes de o filme começar: para quem assiste, é só o filme abrindo.
+        if (reason !== 'opened') flash(t(reason === 'nopic' ? 'player.noPictureSwitch' : reason === 'dead' && !everPlayed ? 'player.autoSwitch' : 'player.slowSwitch', { s: alt.name || addonName || '' }));
         const castTo = reason === 'tvslow' ? payload.castTo : undefined; // só a troca da TV continua na TV
         const tvSwitches = reason === 'tvslow' ? payload.tvSwitches : undefined;
         if (reason !== 'nopic') saveProgress(true); // não grava a fonte sem imagem como "última usada"
@@ -670,7 +680,7 @@ export function mountPlayer(root, payload, store) {
             slowSwitches: (payload.slowSwitches || 0) + (started && reason === 'slow' ? 1 : 0),
             stream: alt, startAt: at > 0 ? at : undefined, tried: [...tried, keyOf(alt)].filter(Boolean), castTo, tvSwitches
         };
-        setTimeout(() => { if (!destroyed) location.replace(`#/player?p=${encodePayload(nextPayload)}`); }, 300);
+        setTimeout(() => { if (!destroyed) location.replace(`#/player?p=${encodePayload(nextPayload)}`); }, reason === 'opened' ? 0 : 300);
     }
 
     // TV: a fonte não acompanha o filme. Outra do mesmo addon, preferindo o que a TV toca sem
@@ -1045,6 +1055,7 @@ export function mountPlayer(root, payload, store) {
             let firstError = null;
             let queue = null;
             let timer = null;
+            let reserve = null; // abriu, mas derruba a conexão toda hora (ou nem deu para conferir): só se nenhuma outra servir
             let count = startTries;
             const finish = (fn, value) => {
                 if (done) return;
@@ -1053,29 +1064,45 @@ export function mountPlayer(root, payload, store) {
                 running.forEach((c) => c.abort());
                 fn(value);
             };
+            const settle = () => { settledFor.add(reserve.stream.url); finish(resolve, reserve); };
             const start = (s) => {
                 const ctrl = new AbortController();
                 running.set(s, ctrl);
                 openBridge(s, ctrl.signal).then((r) => {
                     running.delete(s);
-                    finish(resolve, { ...r, stream: s });
+                    const doubtful = r.unstable || (r.unverified && s !== stream);
+                    if (!doubtful || settledFor.has(s.url)) { finish(resolve, { ...r, stream: s }); return; }
+                    if (done) return;
+                    if (!reserve) {
+                        reserve = { ...r, stream: s };
+                        const wait = setTimeout(settle, RESERVE_MS);
+                        cleanups.push(() => clearTimeout(wait));
+                    }
+                    more(OPEN_AT_ONCE);
                 }, (e) => {
                     running.delete(s);
                     if (s === stream) firstError = e;
-                    if (!done) more();
+                    if (!done) more(OPEN_AT_ONCE); // falhou: testa várias de uma vez e fica com a mais rápida
                 });
             };
-            async function more() {
+            async function more(want) {
                 clearTimeout(timer);
                 if (queue === null) queue = (await freshAlts().catch(() => [])).filter((s) => streamKind(s) === 'url' && safeUrl(s.url));
                 if (done || destroyed) return;
-                const s = count < MAX_START_TRIES && running.size < 2 && Date.now() - searchAt < GIVE_UP_MS ? queue.shift() : null;
-                if (s) { count++; tried.add(keyOf(s)); start(s); }
-                else if (!running.size) { finish(reject, firstError || new Error(t('player.gaveUp'))); return; }
+                // Fonte morta responde em 1 s: não gasta as tentativas das que são só lentas.
+                while (running.size < Math.min(OPEN_AT_ONCE, want) && count < MAX_OPEN_TRIES && Date.now() - searchAt < GIVE_UP_MS && queue.length) {
+                    const s = queue.shift();
+                    count++;
+                    tried.add(keyOf(s));
+                    start(s);
+                }
+                if (!running.size && reserve) { settle(); return; }
+                if (!running.size) { finish(reject, firstError || new Error(t('player.gaveUp'))); return; }
                 if (running.size > 1) connecting(t('player.connectingSlow'));
-                timer = setTimeout(more, RACE_AFTER_MS);
+                clearTimeout(timer);
+                timer = setTimeout(() => more(OPEN_AT_ONCE), OPEN_RACE_MS);
             }
-            timer = setTimeout(more, RACE_AFTER_MS);
+            timer = setTimeout(() => more(OPEN_AT_ONCE), OPEN_RACE_MS);
             cleanups.push(() => finish(() => {}));
             start(stream);
         });
@@ -1105,7 +1132,7 @@ export function mountPlayer(root, payload, store) {
                     // As alternativas já foram testadas aqui dentro: falhou tudo, avisa (não recomeça a rodada).
                     const opened = await openFirst().catch((e) => { giveUp(e); return null; });
                     if (destroyed || !opened) return;
-                    if (opened.stream !== stream) { goTo(opened.stream, 'dead'); return; } // já aberta: começa na hora
+                    if (opened.stream !== stream) { goTo(opened.stream, 'opened'); return; } // já aberta: começa na hora
                     mediaUrl = opened.url;
                     viaTvBridge = hasTvBridge() && mediaUrl !== direct;
                     if (opened.id) checkCodecs(opened.id);

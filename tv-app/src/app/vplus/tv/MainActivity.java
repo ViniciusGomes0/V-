@@ -69,7 +69,8 @@ public class MainActivity extends Activity {
         home = getString(getResources().getIdentifier("site_url", "string", getPackageName()));
         homeHost = Uri.parse(home).getHost();
         // APK de teste (abre um endereço http, ex.: o PC pelo emulador): deixa inspecionar o site pelo Chrome do PC.
-        if (home.startsWith("http://")) WebView.setWebContentsDebuggingEnabled(true);
+        boolean inspect = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0; // build-tv.js --inspect
+        if (inspect || home.startsWith("http://")) WebView.setWebContentsDebuggingEnabled(true);
 
         web = new WebView(this);
         web.setBackgroundColor(0xFF0E0C14);
@@ -408,11 +409,22 @@ public class MainActivity extends Activity {
          */
         @JavascriptInterface
         public void openSource(final String request, final String json) {
-            sources.open(json, result -> runOnUiThread(() -> {
+            sources.open(request, json, result -> runOnUiThread(() -> {
                 if (isDestroyed()) return;
                 web.evaluateJavascript("window.vplusSource&&window.vplusSource("
                         + org.json.JSONObject.quote(request) + "," + result + ")", null);
             }));
+        }
+
+        @JavascriptInterface
+        public void cancelSource(String request) {
+            sources.cancel(request);
+        }
+
+        /** Quanto já chegou da fonte: o site não desiste dela enquanto isto estiver subindo. */
+        @JavascriptInterface
+        public double sourceBytes(String url) {
+            return sources.received(url);
         }
 
         @JavascriptInterface

@@ -44,12 +44,22 @@ final class SourceBridge {
 
     private static final String TAG = "VPlusFonte";
     private static final int CHUNK = 1024 * 1024;
-    private static final int NEAR = 6;          // conexão a até 6 MB do pedido: esperar é mais rápido que abrir outra
+    private static final int NEAR = 2;          // conexão a até 2 MB do pedido: esperar é mais rápido que abrir outra
     private static final int IDLE_AHEAD = 6;    // sem ninguém lendo: só o começo, para já sair tocando
     private static final int IDLE_MIN = 2;      // …e só isto enquanto alguém precisa da internet para assistir
     private static final int COMFORT = 8;       // MB de folga: daí em diante sobra internet para o resto
-    private static final int MAX_FETCHERS = 3;
-    private static final int MAX_SOURCES = 3;
+    private static final int MAX_FETCHERS = 6;
+    private static final int INDEX_PARTS = 4;   // conexões para o índice: há host que dá só 0,3 MB/s em cada uma
+    private static final int INDEX_MAX = 32;    // MB
+    private static final int INDEX_WAIT_MS = 45000;
+    private static final int BOOST_MAX = 3;     // conexões para quem assiste, quando uma só não dá conta
+    private static final int BOOST_STEP = 3;    // MB entre elas
+    private static final int BOOST_AFTER_MS = 2500;
+    private static final int MUTE_MIN_MS = 2000, MUTE_MAX_MS = 5000; // (o dobro do que o host costuma levar)
+    // conexão calada: abre outra para o mesmo trecho e vale a que responder antes
+    private static final int PROOF_MB = 12;     // começo do filme que precisa chegar sem queda para a fonte ser de confiança
+    private static final int PROOF_MS = 2500;   // …ou este tempo sem cair (fonte lenta, mas firme)
+    private static final int MAX_SOURCES = 4;
     private static final int TIMEOUT_MS = 20000;
     private static final int RETRIES = 5;
     private static final long KEEP_MS = 5 * 60 * 1000;
@@ -75,7 +85,15 @@ final class SourceBridge {
         final Map<String, String> headers = new LinkedHashMap<>();
         long size, lastAt = now(), errorAt;
         boolean ranged, opened, closed;
+        boolean boost = true;   // o host aceita mais de uma conexão (até prova em contrário)
+        boolean unstable;       // derruba a conexão logo no começo: só serve se não houver outra
+        boolean oneShot;        // o endereço final vale uma vez só: reusar é perder tempo
+        long finalAt;
+        long muteMs = MUTE_MAX_MS; // conexão calada por este tempo: abre outra no lugar
+        long fedAt = now();     // última vez que uma conexão foi aberta para quem assiste
+        volatile long received; // bytes que chegaram do host (sinal de vida para o site)
         JSONObject failure;
+        final Set<String> waiting = new HashSet<>(); // pedidos do site esperando esta fonte abrir
         final Map<Integer, Chunk> chunks = new HashMap<>();
         final Set<Reader> readers = new HashSet<>();
         final Set<Fetcher> fetchers = new LinkedHashSet<>();
@@ -93,22 +111,25 @@ final class SourceBridge {
         ahead = maxChunks * 6 / 10;
     }
 
+    private static String tag(Source s) { return "[" + s.id.substring(0, 4) + "] "; }
     private static long now() { return android.os.SystemClock.elapsedRealtime(); }
 
     // ---------- abrir ----------
     /** Abre (ou reaproveita) uma fonte e responde {url} | {direct:true} | {err}. */
-    void open(final String json, final Callback cb) {
+    void open(final String request, final String json, final Callback cb) {
         new Thread(() -> {
             JSONObject out = new JSONObject();
             try {
                 Source s = source(new JSONObject(json));
                 synchronized (lock) {
+                    if (!s.opened) s.waiting.add(request);
                     while (!s.opened && !s.closed) lock.wait(1000);
+                    s.waiting.remove(request);
                     s.lastAt = now();
                     if (s.failure != null) out = s.failure;
                     else if (s.closed) out.put("err", "cancelado");
                     else if (!s.ranged) out.put("direct", true); // HLS ou host sem saltos: endereço original
-                    else out.put("url", "http://127.0.0.1:" + ensureServer() + "/src/" + s.id).put("size", s.size);
+                    else out.put("url", "http://127.0.0.1:" + ensureServer() + "/src/" + s.id).put("size", s.size).put("unstable", s.unstable);
                 }
             } catch (Exception e) {
                 // Problema aqui dentro, não na fonte: o site usa o endereço original.
@@ -116,6 +137,15 @@ final class SourceBridge {
             }
             cb.done(out);
         }, "fonte-abrir").start();
+    }
+
+    /** O site desistiu deste pedido (outra fonte ficou pronta antes): libera as conexões na hora. */
+    void cancel(final String request) {
+        synchronized (lock) {
+            for (Source s : new ArrayList<>(sources.values())) {
+                if (s.waiting.remove(request) && s.waiting.isEmpty() && !s.opened && s.readers.isEmpty()) close(s);
+            }
+        }
     }
 
     private Source source(JSONObject req) throws Exception {
@@ -163,6 +193,7 @@ final class SourceBridge {
         try {
             HttpURLConnection c = request(s, 0, null);
             int code = c.getResponseCode();
+            s.muteMs = Math.max(MUTE_MIN_MS, Math.min(MUTE_MAX_MS, 2 * (now() - t0)));
             String type = String.valueOf(c.getContentType()).toLowerCase(Locale.US);
             if (code < 200 || code > 299) { c.disconnect(); throw new DeadException("a fonte respondeu HTTP " + code); }
             if (type.contains("text/html") || type.contains("application/json")) { c.disconnect(); throw new DeadException("a fonte devolveu uma página, não um vídeo"); }
@@ -191,15 +222,35 @@ final class SourceBridge {
                         long index = mp4 ? mp4Index(b, s.chunks.get(0).have) : mkv ? mkvCues(b, s.chunks.get(0).have) : -1;
                         int n = (int) (index / CHUNK);
                         // Índice longe do começo: já busca, sem esperar o player pedir.
-                        if (index > 0 && index < total && n > NEAR && !s.chunks.containsKey(n)) startFetcher(s, n, null);
+                        // Em partes ao mesmo tempo: num filme longo são ~8 MB, e o vídeo só começa com ele inteiro.
+                        if (index > 0 && index < total && n > NEAR) {
+                            int count = Math.min(INDEX_MAX, (int) ((total - 1) / CHUNK) - n + 1);
+                            int step = (count + INDEX_PARTS - 1) / INDEX_PARTS;
+                            for (int p = n; p < n + count; p += step) startFetcher(s, p, null).last = Math.min(p + step, n + count) - 1;
+                            // Só conta como aberta com o índice aqui: na corrida entre fontes, ganha a que toca
+                            // antes, e não a que respondeu antes e depois se arrasta.
+                            for (int p = n; p < n + count && !s.closed && now() - t0 < INDEX_WAIT_MS; ) {
+                                if (full(s, p)) { p++; continue; }
+                                if (s.error != null) throw new DeadException(s.error);
+                                if (s.fetchers.isEmpty()) startFetcher(s, p, null).last = n + count - 1;
+                                hedge(s);
+                                lock.wait(500);
+                            }
+                            if (s.closed) return;
+                        }
+                        // Há host que responde na hora e corta toda conexão em 1–2 s: tocaria aos soluços.
+                        long proof = now();
+                        while (!s.closed && s.boost && !full(s, PROOF_MB - 1) && exists(s, PROOF_MB) && now() - proof < PROOF_MS) lock.wait(250);
+                        if (s.closed) return;
+                        s.unstable = !s.boost;
                     } else {
                         f.halt();
                     }
                 }
             }
-            Log.i(TAG, "aberta em " + (now() - t0) + " ms, " + (total / CHUNK) + " MB, ranged=" + s.ranged + " " + s.type);
+            Log.i(TAG, tag(s) + "aberta em " + (now() - t0) + " ms, " + (total / CHUNK) + " MB, ranged=" + s.ranged + " " + s.type + (s.unstable ? " INSTÁVEL" : ""));
         } catch (Throwable e) {
-            Log.i(TAG, "não abriu em " + (now() - t0) + " ms: " + e.getClass().getSimpleName());
+            Log.i(TAG, tag(s) + "não abriu em " + (now() - t0) + " ms: " + (e instanceof DeadException ? e.getMessage() : e.getClass().getSimpleName()));
             fail = new JSONObject();
             try {
                 // Certificado que o Java recusa mas o WebView talvez aceite: deixa o <video> tentar direto.
@@ -210,6 +261,7 @@ final class SourceBridge {
         synchronized (lock) {
             s.failure = fail;
             s.opened = true;
+            s.fedAt = now();
             if (fail != null || !s.ranged) {
                 stopFetchers(s);
                 sources.remove(s.id); // a próxima tentativa abre de novo
@@ -271,13 +323,15 @@ final class SourceBridge {
                 HttpURLConnection c = follow(s, known, start, f);
                 if (c.getResponseCode() == 206) return c;
                 c.disconnect();
+                if (now() - s.finalAt < 60000) s.oneShot = true;
             } catch (IOException e) {
+                Log.i(TAG, tag(s) + "endereço final falhou: " + e);
                 if (s.closed || (f != null && f.stop)) throw e;
             }
             s.finalUrl = null; // endereço temporário venceu: volta ao original
         }
         HttpURLConnection c = follow(s, s.url, start, f);
-        if (c.getResponseCode() / 100 == 2) s.finalUrl = c.getURL().toString();
+        if (c.getResponseCode() / 100 == 2 && !s.oneShot) { s.finalUrl = c.getURL().toString(); s.finalAt = now(); }
         return c;
     }
 
@@ -320,6 +374,9 @@ final class SourceBridge {
         final Source s;
         final int first;
         int n;
+        int last = Integer.MAX_VALUE; // parte do índice: vai até aqui, com ou sem alguém lendo
+        boolean doubled;      // já tem outra conexão no lugar desta
+        long aliveAt = now(); // último sinal desta conexão
         volatile boolean stop;
         volatile HttpURLConnection conn;
 
@@ -328,9 +385,10 @@ final class SourceBridge {
             this.s = s;
             this.n = first = n;
             conn = c;
-            ready = c != null;
+            ready = ready0 = c != null;
         }
 
+        private boolean ready0;
         private boolean ready; // a primeira conexão já veio aberta de prepare()
 
         void halt() {
@@ -347,21 +405,23 @@ final class SourceBridge {
             } catch (Throwable e) { // inclusive falta de memória: a leitura para, o app não cai
                 synchronized (lock) { s.error = "erro na leitura"; s.errorAt = now(); }
             } finally {
-                synchronized (lock) { s.fetchers.remove(this); lock.notifyAll(); }
+                synchronized (lock) { s.fetchers.remove(this); lock.notifyAll(); Log.i(TAG, tag(s) + "conexão fechada: MB " + first + " a " + n); }
                 HttpURLConnection c = conn;
                 if (c != null) c.disconnect();
             }
         }
 
         private boolean wanted() { // com o lock
+            if (last != Integer.MAX_VALUE) return true;
             boolean behind = false;
             for (Reader r : s.readers) {
-                if (r.n > n) continue;
+                if (r.n - n > NEAR) continue; // logo atrás do pedido também vale: keepFed conta com ela
                 behind = true;
                 if (n - r.n < ahead) return true;
             }
             if (behind) return false;
             int got = n - first;
+            if (!s.opened) return got < PROOF_MB; // ainda conferindo se a fonte é firme
             return got < IDLE_MIN || (got < IDLE_AHEAD && !someoneHungry());
         }
 
@@ -376,9 +436,12 @@ final class SourceBridge {
                     start = (long) n * CHUNK + (c == null ? 0 : c.have);
                 }
                 try {
+                    long t0 = now();
                     if (!ready) conn = request(s, start, this);
                     ready = false;
                     if (conn.getResponseCode() != 206) throw new IOException("HTTP " + conn.getResponseCode());
+                    if (!ready0) Log.i(TAG, tag(s) + "conexão no MB " + n + " respondeu em " + (now() - t0) + " ms");
+                    ready0 = false;
                     InputStream in = conn.getInputStream();
                     int got;
                     while ((got = in.read(buf)) > 0) {
@@ -387,20 +450,25 @@ final class SourceBridge {
                             if (stop || s.closed) return;
                             store(buf, got, start);
                             start += got;
+                            s.received += got;
+                            aliveAt = now();
                             s.error = null;
                             evict();
                             lock.notifyAll();
                             long idle = now();
                             while (!stop && !s.closed && !wanted()) {
-                                if (now() - idle > 60000) stop = true;
+                                // Ninguém lendo: não segura a conexão (há host que derruba quem abre muitas).
+                                if (now() - idle > (s.readers.isEmpty() ? 3000 : 60000)) stop = true;
                                 else lock.wait(1000);
                             }
+                            aliveAt = now();
                             if (stop || s.closed) return;
                         }
                     }
                 } catch (IOException | RuntimeException e) {
                     if (stop || s.closed) return;
-                    Log.i(TAG, "reconectando no MB " + n + ": " + e);
+                    s.boost = false; // pode ser o host recusando conexões a mais
+                    Log.i(TAG, tag(s) + "caiu no MB " + n + " (começou no " + first + "): " + e);
                     if (++attempts >= RETRIES) {
                         synchronized (lock) { s.error = "a fonte parou de responder"; s.errorAt = now(); }
                         Log.i(TAG, "fonte caiu: " + e.getClass().getSimpleName());
@@ -427,7 +495,7 @@ final class SourceBridge {
                 if (c.have < c.buf.length) continue;
                 c.at = now();
                 n++;
-                if (full(s, n)) { stop = true; return; } // daqui em diante já está na memória
+                if (n > last || full(s, n)) { stop = true; return; } // daqui em diante já está na memória
             }
         }
     }
@@ -501,6 +569,8 @@ final class SourceBridge {
         stopFetchers(s);
         s.chunks.clear();
         sources.remove(s.id);
+        final HttpURLConnection c = s.opening;
+        if (!s.opened && c != null) new Thread(() -> { try { c.disconnect(); } catch (RuntimeException ignored) { /* já fechada */ } }).start();
         lock.notifyAll();
     }
 
@@ -581,6 +651,7 @@ final class SourceBridge {
             head(out, partial ? "206 Partial Content" : "200 OK", "Content-Type: " + s.type, "Accept-Ranges: bytes",
                     "Content-Length: " + (end - start + 1), "Cache-Control: no-store",
                     partial ? "Content-Range: bytes " + start + "-" + end + "/" + s.size : "X-VPlus: 1");
+            Log.i(TAG, tag(s) + "player pede do MB " + start / CHUNK + (end < s.size - 1 ? " ao " + end / CHUNK : ""));
             if (req[0].equals("HEAD")) return;
 
             sock.setSoTimeout(1); // daqui em diante só serve para perceber que o player fechou
@@ -619,7 +690,7 @@ final class SourceBridge {
             }
             out.flush();
         } catch (Exception e) {
-            // O player fechou esta conexão (salto, troca de fonte): normal.
+            if (s != null && reader != null) Log.i(TAG, tag(s) + "player largou no MB " + reader.n);
         } finally {
             synchronized (lock) {
                 if (s != null && reader != null) { s.readers.remove(reader); s.lastAt = now(); lock.notifyAll(); }
@@ -628,17 +699,59 @@ final class SourceBridge {
         }
     }
 
+    /** Parte do índice com a conexão calada: abre outra no mesmo ponto, vale a que responder antes. (com o lock) */
+    private void hedge(Source s) {
+        for (Fetcher f : new ArrayList<>(s.fetchers)) {
+            if (f.last == Integer.MAX_VALUE || f.stop || f.doubled || now() - f.aliveAt < s.muteMs || full(s, f.n)) continue;
+            f.doubled = true;
+            startFetcher(s, f.n, null).last = f.last;
+        }
+    }
+
     /**
      * Garante uma conexão buscando o primeiro pedaço que falta à frente de quem assiste. Também
      * depois de uma pausa longa: reabre com folga, em vez de só quando o filme já parou. (com o lock)
      */
     private void keepFed(Source s, Reader r) {
+        hedge(s);
         int n = r.n;
         while (exists(s, n) && full(s, n) && n - r.n < ahead) n++;
         if (!exists(s, n) || n - r.n > ahead / 2) return;
         if (n == r.n && s.error != null && now() - s.errorAt < 3000) return;
-        for (Fetcher f : s.fetchers) if (!f.stop && f.n <= n && n - f.n <= NEAR) return;
-        startFetcher(s, n, null);
+        boolean covered = false;
+        int active = 0;
+        int far = n;
+        int last = Integer.MAX_VALUE;
+        for (Fetcher f : s.fetchers) {
+            if (f.stop || f.n > r.n + ahead || f.n < n - NEAR) continue;
+            active++;
+            far = Math.max(far, f.n);
+            if (f.n > n) continue;
+            if (f.last != Integer.MAX_VALUE) last = f.last;
+            if (now() - f.aliveAt < s.muteMs) covered = true;
+        }
+        if (!covered) {
+            s.fedAt = now();
+            startFetcher(s, n, null).last = last;
+            return;
+        }
+        if (last != Integer.MAX_VALUE) return; // lendo o índice: já está em partes
+        // Pouca folga e a conexão não dá conta: mais uma, uns MB adiante. As duas se encontram sozinhas.
+        if (!s.boost || active >= BOOST_MAX || n - r.n >= COMFORT || now() - s.fedAt < BOOST_AFTER_MS) return;
+        int p = far + BOOST_STEP;
+        while (exists(s, p) && s.chunks.containsKey(p)) p++;
+        if (!exists(s, p) || p > r.n + ahead) return;
+        s.fedAt = now();
+        startFetcher(s, p, null);
+    }
+
+    /** Bytes já recebidos do host pela fonte com este endereço local (-1 se não for daqui). */
+    long received(String url) {
+        String id = url == null ? "" : url.substring(url.lastIndexOf('/') + 1);
+        synchronized (lock) {
+            Source s = sources.get(id);
+            return s == null ? -1 : s.received;
+        }
     }
 
     private static void head(OutputStream out, String status, String... headers) throws IOException {

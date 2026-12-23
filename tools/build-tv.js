@@ -33,6 +33,9 @@ const args = process.argv.slice(2);
 const option = (name) => { const i = args.indexOf(name); return i >= 0 ? args.splice(i, 2)[1] : null; };
 const TEST_URL = option('--url');
 const TEST_OUT = option('--out');
+// --inspect: APK de teste que o Chrome do PC consegue inspecionar (nunca publique um assim).
+const INSPECT = args.includes('--inspect') && !!args.splice(args.indexOf('--inspect'), 1);
+if (INSPECT && !TEST_OUT) fail('--inspect é só para teste: use junto com --url e --out.');
 if (TEST_URL && !TEST_OUT) fail('Com --url, diga também onde salvar o APK de teste: --out caminho.apk');
 const saved = fs.existsSync(VERSION_FILE) ? JSON.parse(fs.readFileSync(VERSION_FILE, 'utf8')) : { name: '1.0.0', code: 1 };
 const asked = args[0];
@@ -121,6 +124,7 @@ run(exe('aapt2'), ['compile', '--dir', w('res'), '-o', w('res.zip')]);
 fs.mkdirSync(w('gen'));
 run(exe('aapt2'), ['link', '-o', w('base.apk'), '-I', PLATFORM, '--manifest', w('AndroidManifest.xml'),
     '--min-sdk-version', '21', '--target-sdk-version', '35',
+    ...(INSPECT ? ['--debug-mode'] : []),
     '--version-code', String(version.code), '--version-name', version.name,
     '--java', w('gen'), w('res.zip')]);
 

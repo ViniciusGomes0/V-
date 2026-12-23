@@ -184,10 +184,14 @@ function openTvBridge(direct, headers, signal) {
     });
     return new Promise((resolve, reject) => {
         const id = String(++tvRequestId);
-        if (signal) signal.addEventListener('abort', () => { tvRequests.delete(id); reject(new Error('cancelado')); });
+        if (signal) signal.addEventListener('abort', () => {
+            if (!tvRequests.delete(id)) return; // já respondeu
+            window.VPlusTV.cancelSource?.(id);
+            reject(new Error('cancelado'));
+        });
         tvRequests.set(id, (r) => {
             if (r.err) reject(new Error(r.err));
-            else resolve(r.url ? { url: r.url, id: null } : { url: direct, id: null }); // HLS ou host sem saltos
+            else resolve(r.url ? { url: r.url, id: null, unstable: !!r.unstable } : { url: direct, id: null, unverified: true }); // HLS ou host sem saltos: a ponte não confere
         });
         window.VPlusTV.openSource(id, JSON.stringify({ url: direct, headers: { 'User-Agent': navigator.userAgent, ...headers } }));
     });
