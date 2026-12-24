@@ -3,7 +3,7 @@
 // (o equivalente a Msg::Internal no core). A UI só lê o estado.
 
 import {
-    DEFAULT_ADDON_URLS, fetchManifest, fetchResource, normalizeTransportUrl,
+    DEFAULT_ADDON_URLS, onlyDefaults, fetchManifest, fetchResource, normalizeTransportUrl,
     supports, boardCatalogs, searchCatalogs, requiredExtraDefaults
 } from './addons.js';
 import { BOARD_LAYOUT, CINEMETA_ID, LEADING_ROWS } from './board-layout.js';
@@ -169,7 +169,10 @@ export function update(state, msg) {
     switch (msg.type) {
         case 'Init': {
             const saved = state.ctx.addons;
-            const urls = saved.length ? saved.map((a) => a.transportUrl) : DEFAULT_ADDON_URLS;
+            const savedUrls = saved.map((a) => a.transportUrl);
+            // Aparelho que nunca mexeu nos addons (nem tem lista da conta) ganha os padrões novos.
+            const untouched = !localStorage.getItem('vplus.addons.mtime') && onlyDefaults(savedUrls);
+            const urls = saved.length && !untouched ? savedUrls : DEFAULT_ADDON_URLS;
             // Atualiza os manifests salvos (como o core faz ao sincronizar a coleção de addons).
             const effect = async (dispatch) => {
                 const results = await Promise.all(urls.map(async (transportUrl) => {

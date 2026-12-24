@@ -6,7 +6,12 @@ import { safeUrl } from './util.js';
 
 export const CINEMETA_URL = 'https://v3-cinemeta.strem.io/manifest.json';
 export const DEMO_ADDON_URL = `${location.origin}/addon/manifest.json`;
-export const DEFAULT_ADDON_URLS = [CINEMETA_URL, DEMO_ADDON_URL];
+export const FENIXFLIX_URL = 'https://fenixflix.fenixhub.online/qualities=4k,1080p,720p,sd%7Caudio=dublado,legendado%7Ccatalogs=populares_movie,populares_series,recentes_movie,sazonal_movie,recentes_series,episodios_novos%7Cfallback=1/manifest.json';
+// Toda conta nova já começa com estes três: ninguém precisa instalar nada para assistir.
+export const DEFAULT_ADDON_URLS = [CINEMETA_URL, DEMO_ADDON_URL, FENIXFLIX_URL];
+
+/** Lista que a pessoa nunca mexeu (só addons padrão, talvez de uma versão antiga com menos deles). */
+export const onlyDefaults = (urls) => urls.every((u) => DEFAULT_ADDON_URLS.includes(u));
 
 const MANIFEST_PATH = '/manifest.json';
 const REQUEST_TIMEOUT_MS = 15000;

@@ -9,12 +9,13 @@
 //  - Instalou/removeu/restaurou um addon: grava na conta na hora.
 
 import { apiPost } from './auth.js';
-import { DEFAULT_ADDON_URLS } from './addons.js';
+import { DEFAULT_ADDON_URLS, onlyDefaults } from './addons.js';
 
 const MTIME_KEY = 'vplus.addons.mtime';
 const urlsOf = (state) => state.ctx.addons.map((a) => a.transportUrl);
 const same = (a, b) => a.length === b.length && a.every((u, i) => u === b[i]);
-const isDefault = (urls) => urls.length === DEFAULT_ADDON_URLS.length && DEFAULT_ADDON_URLS.every((u) => urls.includes(u));
+// Aparelho com a lista padrão (mesmo a antiga, sem o FenixFlix) não manda nada para a conta.
+const isDefault = onlyDefaults;
 
 let pendingPush = null;
 
