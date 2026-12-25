@@ -779,6 +779,13 @@ html.is-tv, .is-tv * { scroll-behavior: auto !important; }
 }
 @keyframes splash-in { from { opacity: 0; } to { opacity: 1; } }
 
+/* Janela de gêneros na TV: navegador antigo (WebView 83) prende <dialog> à página, não à tela; aqui fica sempre no meio da tela. */
+.is-tv .genre-dialog { position: fixed; top: 0; right: 0; bottom: 0; left: 0; margin: auto; height: fit-content; max-height: calc(100vh - 32px); overflow: auto; }
+.is-tv .genre-list a { padding-top: 7px; padding-bottom: 7px; }
+.is-tv .genre-list a:focus { background: var(--accent); color: #fff; outline-offset: -1px; }
+.no-flex-gap .genre-btn svg { margin-left: 6px; }
+.is-tv.no-flex-gap .topbar .search { padding-left: 16px; }
+
 /* Celular: marca e botões na primeira linha, abas na segunda, busca na terceira (o topo fica grudado: não pode ser alto). */
 @media (max-width: 600px) {
     html:not(.is-tv) .topbar nav { order: 9; width: 100%; justify-content: space-between; gap: 0; }

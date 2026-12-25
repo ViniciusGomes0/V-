@@ -288,7 +288,7 @@ function setup() {
         // Rolagem sem animação: na TV box a animação atrasa o contorno branco e trava.
         if (el.closest('.topbar')) window.scrollTo(0, 0);
         else if (el.closest('.streams')) scrollInside(el.closest('.streams'), el); // coluna fixa: rola só ela, não a página
-        else if (!el.closest('.player')) el.scrollIntoView({ block: center ? 'center' : 'nearest', inline: 'nearest' });
+        else if (!el.closest('.player')) el.scrollIntoView({ block: center && !el.closest('.genre-dialog') ? 'center' : 'nearest', inline: 'nearest' });
         remember(el);
     }
 
