@@ -353,7 +353,7 @@ function openGenres(kind, current) {
 // Página de gênero: ao voltar de um título, a lista continua na mesma altura.
 let genreScroll = { key: '', y: 0 };
 // TV box fraca: cada aperto do controle percorre todas as capas da tela, então a lista tem um limite.
-const GENRE_MAX = isTv ? 150 : Infinity;
+const GENRE_MAX = isTv ? 45 : Infinity; // 45 = 9 linhas de 5, tudo na primeira página do catálogo
 
 function emptyAddonsHint() {
     return `<div class="empty"><p>${esc(t('empty.noAddons'))}</p><a class="btn" href="#/addons">${esc(t('empty.install'))}</a></div>`;
