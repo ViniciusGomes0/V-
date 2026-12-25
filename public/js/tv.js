@@ -526,6 +526,8 @@ function setup() {
             return 'handled';
         }
         if (name === 'detail') { location.hash = listHash; return 'handled'; }
+        // Gênero dentro de Séries/Filmes: volta para a aba.
+        if (/^#\/(series|movies)\/./.test(location.hash)) { location.hash = `#/${name}`; return 'handled'; }
         if (name !== 'board') { location.hash = '#/'; return 'handled'; }
         // No Início: primeiro sobe para o menu; aí sim sai.
         const home = document.querySelector('.topbar nav a[data-nav="board"]');
@@ -683,7 +685,7 @@ function setup() {
         }
         if (lastFocused?.isConnected && view.contains(lastFocused)) memory.set(prevHash, { key: keyOf(lastFocused), y: docY(lastFocused), rows: shownRows });
         const name = routeName(currentHash);
-        if (['board', 'search', 'library', 'addons'].includes(name)) listHash = currentHash;
+        if (['board', 'series', 'movies', 'genres', 'search', 'library', 'addons'].includes(name)) listHash = currentHash;
         lastFocused = null;
         lastRect = null;
         // Este listener roda antes de a tela nova ser desenhada: o foco ainda está na tela antiga.
@@ -724,7 +726,10 @@ function setup() {
             return;
         }
         // Fileiras carregam fora de ordem: enquanto a pessoa não mexer, o foco fica no primeiro item da tela.
-        const first = firstUsable(view);
+        // O botão "Gêneros" fica acima das capas, mas o foco começa na primeira capa.
+        let first = null;
+        for (const el of all(view)) if (!el.closest('.browse-head') && usable(el)) { first = el; break; }
+        first = first || firstUsable(view);
         if (first && first !== autoFocused) {
             focusEl(first);
             autoFocused = first;
@@ -760,7 +765,8 @@ function setup() {
         requestAnimationFrame(() => {
             scheduled = false;
             // Fechou a tela de código/perfis: o foco começa de novo na tela que está por baixo.
-            const overlay = scope() !== document.body;
+            // (A lista de gêneros não conta: ao fechar, o foco volta sozinho para o botão.)
+            const overlay = scope() !== document.body && !document.querySelector('.genre-dialog[open]');
             if (hadOverlay && !overlay && routeName(currentHash) !== 'player') {
                 autoFocused = document.activeElement;
                 wanted = wantFor(currentHash, null);

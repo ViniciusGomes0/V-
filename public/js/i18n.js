@@ -105,7 +105,9 @@ const STRINGS = {
         'row.animatedSeries': 'Séries de animação', 'row.johnWick': 'John Wick', 'row.scifiSeries': 'Séries de ficção científica',
         'row.topMovies': 'Filmes mais bem avaliados', 'row.topSeries': 'Séries mais bem avaliadas',
         'row.popular': 'Populares', 'row.new': 'Lançamentos', 'row.featured': 'Destaques',
-        'search.localized': 'Títulos em português'
+        'search.localized': 'Títulos em português',
+        'genres.title': 'Gêneros', 'genres.more': 'Mostrar mais',
+        'genre.Action': 'Ação', 'genre.Comedy': 'Comédia', 'genre.Thriller': 'Suspense', 'genre.Horror': 'Terror', 'genre.Drama': 'Drama', 'genre.Romance': 'Romance', 'genre.Sci-Fi': 'Ficção científica', 'genre.Fantasy': 'Fantasia', 'genre.Adventure': 'Aventura', 'genre.Animation': 'Animação', 'genre.Crime': 'Crime', 'genre.Mystery': 'Mistério', 'genre.Family': 'Para a família', 'genre.Documentary': 'Documentários', 'genre.Reality-TV': 'Reality shows', 'genre.War': 'Guerra', 'genre.History': 'História', 'genre.Biography': 'Biografia', 'genre.Western': 'Faroeste', 'genre.Sport': 'Esportes', 'genre.Talk-Show': 'Talk shows', 'genre.Game-Show': 'Game shows'
     },
     en: {
         'nav.home': 'Home', 'nav.library': 'Library', 'nav.addons': 'Add-ons',
@@ -181,7 +183,9 @@ const STRINGS = {
         'row.animatedSeries': 'Animated series', 'row.johnWick': 'John Wick', 'row.scifiSeries': 'Sci-Fi series',
         'row.topMovies': 'Top rated movies', 'row.topSeries': 'Top rated series',
         'row.popular': 'Popular', 'row.new': 'New', 'row.featured': 'Featured',
-        'search.localized': 'Titles in English'
+        'search.localized': 'Titles in English',
+        'genres.title': 'Genres', 'genres.more': 'Show more',
+        'genre.Action': 'Action', 'genre.Comedy': 'Comedy', 'genre.Thriller': 'Thriller', 'genre.Horror': 'Horror', 'genre.Drama': 'Drama', 'genre.Romance': 'Romance', 'genre.Sci-Fi': 'Sci-Fi', 'genre.Fantasy': 'Fantasy', 'genre.Adventure': 'Adventure', 'genre.Animation': 'Animation', 'genre.Crime': 'Crime', 'genre.Mystery': 'Mystery', 'genre.Family': 'Family', 'genre.Documentary': 'Documentaries', 'genre.Reality-TV': 'Reality shows', 'genre.War': 'War', 'genre.History': 'History', 'genre.Biography': 'Biography', 'genre.Western': 'Western', 'genre.Sport': 'Sports', 'genre.Talk-Show': 'Talk shows', 'genre.Game-Show': 'Game shows'
     },
     es: {
         'nav.home': 'Inicio', 'nav.library': 'Biblioteca', 'nav.addons': 'Complementos',
@@ -257,7 +261,9 @@ const STRINGS = {
         'row.animatedSeries': 'Series animadas', 'row.johnWick': 'John Wick', 'row.scifiSeries': 'Series de ciencia ficción',
         'row.topMovies': 'Películas mejor valoradas', 'row.topSeries': 'Series mejor valoradas',
         'row.popular': 'Populares', 'row.new': 'Estrenos', 'row.featured': 'Destacados',
-        'search.localized': 'Títulos en español'
+        'search.localized': 'Títulos en español',
+        'genres.title': 'Géneros', 'genres.more': 'Mostrar más',
+        'genre.Action': 'Acción', 'genre.Comedy': 'Comedia', 'genre.Thriller': 'Suspenso', 'genre.Horror': 'Terror', 'genre.Drama': 'Drama', 'genre.Romance': 'Romance', 'genre.Sci-Fi': 'Ciencia ficción', 'genre.Fantasy': 'Fantasía', 'genre.Adventure': 'Aventura', 'genre.Animation': 'Animación', 'genre.Crime': 'Crimen', 'genre.Mystery': 'Misterio', 'genre.Family': 'En familia', 'genre.Documentary': 'Documentales', 'genre.Reality-TV': 'Reality shows', 'genre.War': 'Guerra', 'genre.History': 'Historia', 'genre.Biography': 'Biografía', 'genre.Western': 'Western', 'genre.Sport': 'Deportes', 'genre.Talk-Show': 'Talk shows', 'genre.Game-Show': 'Concursos'
     }
 };
 

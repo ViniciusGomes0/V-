@@ -1,7 +1,8 @@
 // V+ — telas e roteamento (o papel do stremio-web: só desenha o estado do store).
 
 import { isTv } from './tv.js'; // antes de tudo: liga o modo TV (controle remoto)
-import { createStore, warmBoard } from './store.js';
+import { createStore, warmBoard, availableGenres, inKind } from './store.js';
+import { GENRES } from './board-layout.js';
 import { streamKind, hasResource, fetchResource, supports, warmSource, CINEMETA_URL } from './addons.js';
 import { esc, safeUrl, encodePayload, decodePayload, patchList, formatTime } from './util.js';
 import { mountPlayer } from './player.js';
@@ -28,10 +29,19 @@ function parseRoute() {
         case 'search': return { name: 'search', query: query.get('q') || '' };
         case 'detail': return { name: 'detail', type: parts[1], id: parts[2], videoId: parts[3] };
         case 'player': return { name: 'player', payload: query.get('p') };
+        case 'series': return browseRoute('series', parts[1]);
+        case 'movies': return browseRoute('movie', parts[1]);
+        case 'genres': return parts[1] ? browseRoute('all', parts[1]) : { name: 'board' };
         case 'library': return { name: 'library' };
         case 'addons': return { name: 'addons' };
         default: return { name: 'board' };
     }
+}
+
+/** Aba Séries/Filmes ou, com um gênero no endereço, a página dele (kind 'all' = filmes e séries juntos). */
+function browseRoute(kind, genre) {
+    if (GENRES.includes(genre)) return { name: 'genre', kind, genre };
+    return kind === 'all' ? { name: 'board' } : { name: 'browse', kind };
 }
 
 let route = parseRoute();
@@ -39,6 +49,7 @@ let lastBoardLoad = 0;
 let mounted = null; // { name, key, update(state), destroy() }
 
 const href = {
+    browse: (kind, genre) => `#/${{ series: 'series', movie: 'movies', all: 'genres' }[kind]}${genre ? '/' + encodeURIComponent(genre) : ''}`,
     detail: (type, id, videoId) => `#/detail/${encodeURIComponent(type)}/${encodeURIComponent(id)}${videoId ? '/' + encodeURIComponent(videoId) : ''}`,
     player: (payload) => `#/player?p=${encodePayload(payload)}`
 };
@@ -50,6 +61,11 @@ function loadRoute() {
         lastBoardLoad = Date.now();
         store.dispatch({ type: 'LoadBoard' });
     }
+    if (route.name === 'browse') {
+        lastBoardLoad = Date.now();
+        store.dispatch({ type: 'LoadBrowse', kind: route.kind });
+    }
+    if (route.name === 'genre') store.dispatch({ type: 'LoadGenre', kind: route.kind, genre: route.genre });
     if (route.name === 'search') store.dispatch({ type: 'LoadSearch', query: route.query });
     if (route.name === 'detail') {
         const d = store.getState().detail;
@@ -63,6 +79,7 @@ function loadRoute() {
 }
 
 function routeKey(r) {
+    if (r.name === 'browse' || r.name === 'genre') return `${r.name}:${r.kind}:${r.genre || ''}`;
     return r.name === 'player' ? `player:${r.payload}` : r.name === 'detail' ? `detail:${r.type}:${r.id}` : r.name;
 }
 
@@ -77,7 +94,8 @@ function render() {
         window.scrollTo(0, 0);
     }
     mounted.update?.(state);
-    document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === route.name));
+    const nav = route.kind ? { series: 'series', movie: 'movies', all: 'board' }[route.kind] : route.name;
+    document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === nav));
 }
 
 window.addEventListener('hashchange', () => {
@@ -141,9 +159,9 @@ function catalogRow(row, library) {
         </section>`;
 }
 
-function continueWatchingRow(library) {
+function continueWatchingRow(library, kind) {
     const items = Object.values(library)
-        .filter((i) => (i.timeOffset > 0 || i.upNext) && i.preview)
+        .filter((i) => (i.timeOffset > 0 || i.upNext) && i.preview && (!kind || inKind(i.preview.type, kind)))
         .sort((a, b) => b.mtime - a.mtime);
     if (!items.length) return '';
     return `
@@ -308,6 +326,35 @@ async function quickPlay(preview, card) {
     }
 }
 
+/** Topo das telas com catálogo: título (no Início não tem) e o botão "Gêneros". */
+function browseHead(kind, genre) {
+    const label = { series: t('type.series'), movie: t('type.movie') }[kind];
+    const title = genre
+        ? `${label ? `<a class="browse-up" href="${href.browse(kind)}">${esc(label)}</a><span class="browse-sep">›</span>` : ''}<h1>${esc(t(`genre.${genre}`))}</h1>`
+        : label ? `<h1>${esc(label)}</h1>` : '';
+    return `<header class="browse-head">${title}<button type="button" class="btn ghost genre-btn" data-action="open-genres" data-kind="${kind}" data-genre="${esc(genre || '')}" aria-haspopup="dialog">${esc(t('genres.title'))}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5z"/></svg></button></header>`;
+}
+// Sem o Cinemeta não há gêneros para escolher: o botão some.
+const syncGenreButton = (root, state, kind) => { root.querySelector('.genre-btn').hidden = !availableGenres(state.ctx.addons, kind).length; };
+
+function openGenres(kind, current) {
+    const dlg = document.createElement('dialog');
+    dlg.className = 'dialog genre-dialog';
+    dlg.setAttribute('aria-label', t('genres.title'));
+    dlg.innerHTML = `<h2>${esc(t('genres.title'))}</h2><div class="genre-list">${availableGenres(store.getState().ctx.addons, kind)
+        .map((g) => `<a href="${href.browse(kind, g)}" ${g === current ? 'class="active" aria-current="page"' : ''}>${esc(t(`genre.${g}`))}</a>`).join('')}</div>`;
+    // Escolheu um gênero ou clicou fora da caixa: fecha.
+    dlg.addEventListener('click', (e) => { if (e.target === dlg || e.target.closest('a')) dlg.close(); });
+    dlg.addEventListener('close', () => dlg.remove());
+    document.body.append(dlg);
+    dlg.showModal();
+}
+
+// Página de gênero: ao voltar de um título, a lista continua na mesma altura.
+let genreScroll = { key: '', y: 0 };
+// TV box fraca: cada aperto do controle percorre todas as capas da tela, então a lista tem um limite.
+const GENRE_MAX = isTv ? 150 : Infinity;
+
 function emptyAddonsHint() {
     return `<div class="empty"><p>${esc(t('empty.noAddons'))}</p><a class="btn" href="#/addons">${esc(t('empty.install'))}</a></div>`;
 }
@@ -315,23 +362,64 @@ function emptyAddonsHint() {
 // ---------------------------------------------------------------------------
 // Telas
 // ---------------------------------------------------------------------------
+/** Tela de fileiras: Início (kind 'all') e abas Séries e Filmes. */
+function rowsScreen(root, kind, rowsOf) {
+    root.innerHTML = `<div class="page">${browseHead(kind)}<div id="continue"></div><div id="rows"></div></div>`;
+    const rowsEl = root.querySelector('#rows');
+    const contEl = root.querySelector('#continue');
+    let lastLib;
+    return {
+        update(state) {
+            if (!state.ctx.ready) { rowsEl.innerHTML = `<p class="muted">${esc(t('loading.addons'))}</p>`; return; }
+            syncGenreButton(root, state, kind);
+            if (!state.ctx.addons.length) { rowsEl.innerHTML = emptyAddonsHint(); return; }
+            if (lastLib !== state.ctx.library) {
+                requestTitles(Object.keys(state.ctx.library));
+                contEl.innerHTML = continueWatchingRow(state.ctx.library, kind === 'all' ? null : kind);
+                lastLib = state.ctx.library;
+                rowsEl.innerHTML = ''; // biblioteca mudou: redesenha badges
+            }
+            patchList(rowsEl, rowsOf(state), (r) => r.key, (r) => catalogRow(r, state.ctx.library));
+        }
+    };
+}
+
 const screens = {
-    board(root) {
-        root.innerHTML = `<div class="page"><div id="continue"></div><div id="rows"></div></div>`;
-        const rowsEl = root.querySelector('#rows');
-        const contEl = root.querySelector('#continue');
-        let lastLib;
+    board: (root) => rowsScreen(root, 'all', (state) => state.board.rows),
+    browse: (root, r) => rowsScreen(root, r.kind, (state) => (state.browse.kind === r.kind ? state.browse.rows : [])),
+
+    genre(root, r) {
+        root.innerHTML = `<div class="page">${browseHead(r.kind, r.genre)}<div class="grid" id="genre-grid"></div><div id="genre-end"></div></div>`;
+        const grid = root.querySelector('#genre-grid');
+        const end = root.querySelector('#genre-end');
+        const key = routeKey(r);
+        let restore = !isTv && genreScroll.key === key ? genreScroll.y : 0; // na TV quem reposiciona é o foco (tv.js)
+        let last, lastLib;
+        // Chegando perto do fim, já pede a próxima página.
+        const observer = new IntersectionObserver((entries) => {
+            const g = store.getState().genre;
+            if (entries.some((e) => e.isIntersecting) && g?.status === 'ready' && g.metas.length < GENRE_MAX) store.dispatch({ type: 'LoadMoreGenre' });
+        }, { rootMargin: '900px' });
         return {
             update(state) {
-                if (!state.ctx.ready) { rowsEl.innerHTML = `<p class="muted">${esc(t('loading.addons'))}</p>`; return; }
-                if (!state.ctx.addons.length) { rowsEl.innerHTML = emptyAddonsHint(); return; }
-                if (lastLib !== state.ctx.library) {
-                    requestTitles(Object.keys(state.ctx.library));
-                    contEl.innerHTML = continueWatchingRow(state.ctx.library);
-                    lastLib = state.ctx.library;
-                    rowsEl.innerHTML = ''; // biblioteca mudou: redesenha badges
-                }
-                patchList(rowsEl, state.board.rows, (r) => r.key, (r) => catalogRow(r, state.ctx.library));
+                if (!state.ctx.ready) { end.innerHTML = `<p class="muted">${esc(t('loading.addons'))}</p>`; return; }
+                syncGenreButton(root, state, r.kind);
+                const g = state.genre;
+                if (!g || g.kind !== r.kind || g.genre !== r.genre || (g === last && lastLib === state.ctx.library)) return;
+                if (lastLib !== state.ctx.library) grid.innerHTML = ''; // biblioteca mudou: redesenha badges
+                last = g;
+                lastLib = state.ctx.library;
+                patchList(grid, g.metas.slice(0, GENRE_MAX), (m) => m.id, (m) => posterCard(m, state.ctx.library));
+                end.innerHTML = g.status === 'loading' ? `<div class="grid genre-loading">${'<div class="card skeleton"><div class="poster"></div></div>'.repeat(g.metas.length ? 6 : 18)}</div>`
+                    : g.status === 'error' ? `<p class="muted small">${esc(t('row.loadFailed', { e: g.error }))}</p><button class="btn ghost" data-action="more-genre">${esc(t('genres.more'))}</button>`
+                        : g.metas.length ? '' : `<p class="muted">${esc(t('row.noResults'))}</p>`;
+                observer.unobserve(end); // observar de novo avisa mesmo se o fim nunca saiu da tela
+                if (g.status === 'ready' && !g.done) observer.observe(end);
+                if (restore && g.metas.length) { window.scrollTo(0, restore); const y = restore; restore = 0; requestAnimationFrame(() => window.scrollTo(0, y)); }
+            },
+            destroy() {
+                observer.disconnect();
+                genreScroll = { key, y: window.scrollY };
             }
         };
     },
@@ -711,6 +799,8 @@ document.addEventListener('click', (e) => {
         if (addon && confirm(t('addons.confirmRemove', { name: addon.manifest.name }))) store.dispatch({ type: 'UninstallAddon', transportUrl: el.dataset.url });
     }
     if (action === 'reset-addons' && confirm(t('addons.confirmReset'))) store.dispatch({ type: 'ResetAddons' });
+    if (action === 'open-genres') openGenres(el.dataset.kind, el.dataset.genre);
+    if (action === 'more-genre') store.dispatch({ type: 'LoadMoreGenre' });
     if (action === 'retry-streams') {
         const d = store.getState().detail;
         if (d?.videoId) store.dispatch({ type: 'SelectVideo', videoId: d.videoId });
@@ -987,7 +1077,7 @@ function startAutoRefresh() {
             store.dispatch({ type: 'Init' }); // termina em Reload → recarrega a tela atual
             return;
         }
-        if (route.name === 'board' && Date.now() - lastBoardLoad > BOARD_EVERY_MS) loadRoute();
+        if ((route.name === 'board' || route.name === 'browse') && Date.now() - lastBoardLoad > BOARD_EVERY_MS) loadRoute();
     };
     setInterval(tick, 5 * 60 * 1000);
     document.addEventListener('visibilitychange', tick); // voltou para o app depois de um tempo

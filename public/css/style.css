@@ -94,6 +94,27 @@ img { display: block; }
 .link-btn { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 2px 0; }
 .link-btn:hover { color: var(--text); }
 
+/* ---------- séries, filmes e gêneros ---------- */
+.browse-head { display: flex; align-items: center; margin-bottom: 22px; }
+.browse-head h1 { font-size: 30px; margin-right: 24px; }
+.browse-up { color: var(--muted); font-size: 17px; }
+.browse-up:hover { color: var(--text); }
+.browse-sep { color: var(--muted); margin: 0 10px; }
+.genre-btn { padding: 6px 8px 6px 16px; }
+.genre-btn[hidden] { display: none; }
+.genre-btn svg { width: 22px; height: 22px; fill: currentColor; }
+.genre-dialog { width: 640px; max-width: calc(100vw - 32px); }
+.genre-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.genre-list a { padding: 9px 12px; border-radius: 8px; }
+.genre-list a:hover { background: var(--bg-3); }
+.genre-list a.active { background: var(--accent); color: #fff; font-weight: 600; }
+.genre-loading { margin-top: 20px; }
+@media (max-width: 600px) {
+    .genre-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .browse-head { margin-bottom: 16px; }
+    .browse-head h1 { font-size: 22px; margin-right: 14px; }
+}
+
 /* ---------- linhas de catálogo ---------- */
 .row { margin-bottom: 30px; }
 .row-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
@@ -280,6 +301,9 @@ body { padding-bottom: env(safe-area-inset-bottom); }
     .update-banner { left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); flex-wrap: wrap; }
     .subs-picker span { display: none; }
 }
+
+/* Janela média: menu com mais abas sem espremer a busca. */
+@media (min-width: 901px) and (max-width: 1400px) { .topbar { gap: 14px; } }
 
 @media (max-width: 900px) {
     .topbar { padding: 10px 16px; gap: 12px; flex-wrap: wrap; }
@@ -754,3 +778,15 @@ html.is-tv, .is-tv * { scroll-behavior: auto !important; }
     .splash-play .splash-v, .splash-play .splash-plus, .splash-play .splash-glow { animation: splash-in .5s .2s both; }
 }
 @keyframes splash-in { from { opacity: 0; } to { opacity: 1; } }
+
+/* Celular: marca e botões na primeira linha, abas na segunda, busca na terceira (o topo fica grudado: não pode ser alto). */
+@media (max-width: 600px) {
+    html:not(.is-tv) .topbar nav { order: 9; width: 100%; justify-content: space-between; gap: 0; }
+    html:not(.is-tv) .topbar .lang-picker select { width: 48px; }
+    html:not(.is-tv) .topbar .lang-picker { margin-left: auto; }
+    html:not(.is-tv) .topbar .install-app:not([hidden]) + .lang-picker { margin-left: 0; }
+    html:not(.is-tv) .topbar .profile-btn { padding: 3px; }
+    html:not(.is-tv) .topbar .profile-btn-name { display: none; }
+    html:not(.is-tv) .topbar .logout-btn { font-size: 0; gap: 0; padding-left: 9px; padding-right: 9px; } /* só o ícone */
+    html:not(.is-tv) .topbar { gap: 8px; }
+}
