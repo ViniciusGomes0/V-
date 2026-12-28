@@ -64,6 +64,8 @@ childProcess.spawn = (exe, args) => {
 const lan = new Map();  // endereço → (opções) => Response
 const asked = [];       // endereços de fora do computador que o server.js acessou
 let ssdp = [];          // [{ ip, location }] de quem responde à busca
+const realSetTimeout = globalThis.setTimeout;
+globalThis.setTimeout = (fn, ms, ...a) => realSetTimeout(fn, ms === 3500 ? 60 : ms, ...a); // a busca de TVs espera 3,5 s
 const realFetch = globalThis.fetch;
 globalThis.fetch = async (url, options = {}) => {
     const u = new URL(url);
@@ -235,6 +237,57 @@ function fakeTv({ ip, name, control = '/avt', connection = '/cm', urlBase = '', 
             assert.match(s.error, /ENOSPC/);
         } finally { fs.createWriteStream = createWriteStream; }
         await request('POST', '/tv/stop');
+    });
+
+    // ---------- endereço de controle da TV ----------
+    const found = async () => (await devices()).map((d) => d.name).sort();
+    const only = (...tvs) => { ssdp = []; lan.clear(); asked.length = 0; tvs.forEach(fakeTv); };
+    const foreign = () => asked.filter((u) => !u.startsWith('http://192.168.77.'));
+    await test('tv: endereço de controle em outro lugar é recusado', async () => {
+        only({ ip: '192.168.77.20', name: 'boa' },
+            { ip: '192.168.77.21', name: 'roteador', control: 'http://192.168.77.1/reboot' },
+            { ip: '192.168.77.22', name: 'pc', control: 'http://127.0.0.1:9/x' },
+            { ip: '192.168.77.23', name: 'arquivo', control: 'file:///C:/x' },
+            { ip: '192.168.77.24', name: 'internet', control: '//evil.example/avt' });
+        assert.deepEqual(await found(), ['boa']);
+    });
+    await test('tv: serviço secundário em outro lugar é ignorado, sem descartar a TV', async () => {
+        only({ ip: '192.168.77.20', name: 'mista', connection: 'http://evil.example/cm' });
+        await cast('mista');
+        await until(async () => (await session())?.state === 'playing', 'a TV começar a tocar');
+        await request('POST', '/tv/stop');
+        assert.deepEqual(foreign(), []);
+    });
+    await test('tv: URLBase de outro host usa o endereço da descrição; do mesmo host continua valendo', async () => {
+        only({ ip: '192.168.77.20', name: 'base errada', urlBase: 'http://10.0.0.5:80/' });
+        for (const [name, port2] of [['base errada', 9197], ['outra porta', 7676], ['base inválida', 9197]]) {
+            if (name === 'outra porta') only({ ip: '192.168.77.20', name, urlBase: 'http://192.168.77.20:7676/' });
+            if (name === 'base inválida') only({ ip: '192.168.77.20', name, urlBase: 'nada disso' });
+            let used = 0;
+            lan.set(`http://192.168.77.20:${port2}/avt`, () => { used++; return new Response('<ok/>'); });
+            await cast(name);
+            await until(async () => (await session())?.state === 'playing', name + ' tocar');
+            await request('POST', '/tv/stop');
+            assert.ok(used > 0, name);
+        }
+    });
+    await test('tv: descrição sem fim é cortada; redirecionamento não é seguido', async () => {
+        only({ ip: '192.168.77.20', name: 'boa' }, { ip: '192.168.77.21', name: 'enorme', padding: ' '.repeat(2 * 1024 * 1024) });
+        let sent = 0;
+        ssdp.push({ ip: '192.168.77.22', location: 'http://192.168.77.22/sem-fim' });
+        lan.set('http://192.168.77.22/sem-fim', () => new Response(new ReadableStream({
+            pull(c) { if (sent > 20e6) return c.close(); sent += 65536; c.enqueue(Buffer.alloc(65536, 32)); }
+        })));
+        const modes = [];
+        const desc = lan.get('http://192.168.77.20:9197/desc.xml');
+        lan.set('http://192.168.77.20:9197/desc.xml', (o) => { modes.push(o.redirect); return desc(o); });
+        lan.set('http://192.168.77.20:9197/avt', (o) => { modes.push(o.redirect); return new Response('<ok/>'); });
+        assert.deepEqual(await found(), ['boa']);
+        assert.ok(sent < 1e6, `leu ${sent} bytes`);
+        await cast('boa');
+        await until(async () => (await session())?.state === 'playing', 'a TV começar a tocar');
+        await request('POST', '/tv/stop');
+        assert.ok(modes.length > 2 && modes.every((m) => m === 'error'), modes.join());
     });
 
     fs.rmSync(TMP, { recursive: true, force: true });

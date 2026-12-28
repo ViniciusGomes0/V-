@@ -721,6 +721,26 @@ const xmlText = (xml, tag) => {
 };
 const xmlEscape = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 
+/** Endereço dado pela TV, aceito só se for http(s) no próprio IP dela; senão null. */
+function urlOnTv(value, base, ip) {
+    let u;
+    try { u = new URL(value, base); } catch { return null; }
+    return /^https?:$/.test(u.protocol) && u.hostname === ip ? u.toString() : null;
+}
+
+// Uma descrição de TV tem poucos KB. O limite evita que um aparelho com defeito encha a memória.
+const XML_MAX_BYTES = 256 * 1024;
+async function readXml(resp) {
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of resp.body || []) {
+        size += chunk.length;
+        if (size > XML_MAX_BYTES) throw new Error('resposta da TV grande demais'); // sair do laço cancela a leitura
+        chunks.push(chunk);
+    }
+    return new TextDecoder().decode(Buffer.concat(chunks));
+}
+
 /** Procura TVs (MediaRenderer) na rede local. */
 async function discoverRenderers(timeoutMs = 3500) {
     const locations = new Map(); // location → ip de quem respondeu
@@ -759,12 +779,14 @@ async function discoverRenderers(timeoutMs = 3500) {
         try {
             const u = new URL(location);
             if (u.hostname !== ip) return; // a descrição precisa vir do mesmo aparelho que respondeu
-            const xml = await (await fetch(location, { signal: AbortSignal.timeout(4000) })).text();
-            const base = xmlText(xml, 'URLBase') || location;
+            // redirect: 'error' — um redirecionamento também poderia levar para fora da TV.
+            const xml = await readXml(await fetch(location, { redirect: 'error', signal: AbortSignal.timeout(4000) }));
+            const base = urlOnTv(xmlText(xml, 'URLBase') || location, undefined, ip) || location;
             const services = [...xml.matchAll(/<(?:\w+:)?service>([\s\S]*?)<\/(?:\w+:)?service>/gi)].map((m) => m[1]);
             const control = (kind) => {
                 const svc = services.find((s) => xmlText(s, 'serviceType').includes(`:${kind}:`));
-                return svc ? { url: new URL(xmlText(svc, 'controlURL'), base).toString(), type: xmlText(svc, 'serviceType') } : null;
+                const url = svc && urlOnTv(xmlText(svc, 'controlURL'), base, ip);
+                return url ? { url, type: xmlText(svc, 'serviceType') } : null;
             };
             const avTransport = control('AVTransport');
             if (!avTransport) return;
@@ -796,9 +818,10 @@ async function soap(service, action, args = {}, timeoutMs = 8000) {
         method: 'POST',
         headers: { 'Content-Type': 'text/xml; charset="utf-8"', SOAPACTION: `"${service.type}#${action}"` },
         body,
+        redirect: 'error',
         signal: AbortSignal.timeout(timeoutMs)
     });
-    const text = await resp.text();
+    const text = await readXml(resp);
     if (!resp.ok) {
         const code = xmlText(text, 'errorCode');
         throw new Error(`${action}: TV respondeu ${resp.status}${code ? ' (UPnP ' + code + ')' : ''} ${xmlText(text, 'errorDescription')}`.trim());
