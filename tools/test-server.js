@@ -133,6 +133,37 @@ function fakeTv({ ip, name, control = '/avt', connection = '/cm', urlBase = '', 
     await new Promise((r) => media.listen(0, '127.0.0.1', r));
     const movie = `http://127.0.0.1:${media.address().port}/filme.mp4`;
 
+    // ---------- site e endereços ----------
+    await test('site: abre com os cabeçalhos de proteção', async () => {
+        const r = await request('GET', '/');
+        assert.equal(r.status, 200); assert.match(r.headers['content-type'], /text\/html/);
+        assert.ok(r.raw.equals(fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'))));
+        assert.equal(r.headers['x-frame-options'], 'DENY'); assert.equal(r.headers['x-content-type-options'], 'nosniff');
+        assert.equal(r.headers['access-control-allow-origin'], undefined); // CORS é só do addon
+        assert.equal((await request('GET', '/js/app.js')).status, 200);
+        assert.equal((await request('GET', '/nao-existe.js')).status, 404);
+    });
+    await test('site: Host que não é deste computador → 421', async () => {
+        for (const Host of ['evil.example', `evil.example:${port}`, '127.0.0.1.evil.example', 'localhost.evil.example', '192.168.77.10']) {
+            for (const url of ['/', '/addon/manifest.json', '/tv/status']) assert.equal((await request('GET', url, { headers: { Host } })).status, 421, Host + url);
+        }
+        for (const Host of ['127.0.0.1', `localhost:${port}`, `[::1]:${port}`]) assert.equal((await request('GET', '/', { headers: { Host } })).status, 200, Host);
+    });
+    await test('site: caminho com .. não sai da pasta pública', async () => {
+        const inside = ['/../server.js', '/%2e%2e/server.js', '/js/../../server.js', '/..%2fserver.js', '/..%5cserver.js', '/js/..%2f..%2fserver.js', '/js%5c..%5c..%5cpackage.json',
+            '/' + encodeURIComponent(path.join(__dirname, '..', 'server.js')), '/addon/..%2f..%2fpackage.json', '/addon/%2e%2e/%2e%2e/package.json'];
+        for (const url of inside) {
+            const r = await request('GET', url);
+            assert.ok([400, 403, 404].includes(r.status), `${url} → ${r.status}`); assert.ok(r.raw.length < 100, url);
+        }
+    });
+    await test('site: % malformado → 400, e o app continua', async () => {
+        for (const url of ['/%', '/%E0%A4%A', '/js/%zz.js']) assert.equal((await request('GET', url)).status, 400, url);
+        const addon = await request('GET', '/addon/%E0%A4%A');
+        assert.ok(addon.status >= 400 && addon.status < 500, 'addon → ' + addon.status);
+        assert.equal((await request('GET', '/')).status, 200);
+    });
+
     // ---------- quem pode chamar as rotas locais ----------
     const LOCAL = [['GET', '/tv/status'], ['GET', '/tv/devices'], ['POST', '/tv/stop'], ['POST', '/src/open'], ['GET', '/src/' + 'a'.repeat(32)],
         ['POST', '/play/start'], ['GET', '/play/' + 'a'.repeat(24) + '/stop'], ['GET', '/heartbeat'], ['POST', '/bye']];

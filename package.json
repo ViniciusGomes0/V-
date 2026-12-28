@@ -5,7 +5,9 @@
   "description": "V+ — site, app e API de login por código (Vercel + PostgreSQL).",
   "scripts": {
     "dev:api": "node tools/dev-api.js",
+    "test": "node tools/test-api.js && node tools/test-server.js",
     "test:api": "node tools/test-api.js",
+    "test:server": "node tools/test-server.js",
     "admin:setup": "node tools/admin-setup.js"
   },
   "dependencies": {
