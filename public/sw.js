@@ -3,7 +3,7 @@
 // (então cada deploy na Vercel chega na hora). Sem internet, abre a última versão
 // guardada. Vídeos, addons de outros sites e APIs externas não passam por aqui.
 
-const CACHE = 'vplus-shell-v23';
+const CACHE = 'vplus-shell-v24';
 const SHELL = [
     '/',
     '/index.html',
@@ -33,6 +33,10 @@ const SHELL = [
     '/manifest.webmanifest'
 ];
 
+// Dados privados (API e painel), vídeos, downloads e rotas do app de Windows: o navegador pede direto,
+// sem passar pelo cache. Senão a lista de usuários do painel continuaria no aparelho depois de sair.
+const DIRECT = /^\/(api|admin|app|download|src|play|tv|update)(\/|$)/;
+
 self.addEventListener('install', (event) => {
     event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).catch(() => {}));
     self.skipWaiting();
@@ -50,6 +54,7 @@ self.addEventListener('fetch', (event) => {
     const req = event.request;
     const url = new URL(req.url);
     if (req.method !== 'GET' || url.origin !== self.location.origin) return;
+    if (DIRECT.test(url.pathname)) return;
     // Arquivos grandes/streams nunca vão para o cache.
     if (req.headers.has('range')) return;
 
@@ -57,7 +62,8 @@ self.addEventListener('fetch', (event) => {
         const cache = await caches.open(CACHE);
         try {
             const res = await fetch(req, { cache: 'no-cache' });
-            if (res.ok && res.type === 'basic') cache.put(req, res.clone());
+            const noStore = /no-store/i.test(res.headers.get('Cache-Control') || '');
+            if (res.ok && res.type === 'basic' && !noStore) cache.put(req, res.clone());
             return res;
         } catch {
             const cached = await cache.match(req, { ignoreSearch: req.mode === 'navigate' });

@@ -10,6 +10,7 @@ const os = require('os');
 const path = require('path');
 const assert = require('assert/strict');
 const dgram = require('dgram');
+const vm = require('vm');
 const childProcess = require('child_process');
 const { EventEmitter } = require('events');
 const { PassThrough, Writable } = require('stream');
@@ -288,6 +289,91 @@ function fakeTv({ ip, name, control = '/avt', connection = '/cm', urlBase = '', 
         await until(async () => (await session())?.state === 'playing', 'a TV começar a tocar');
         await request('POST', '/tv/stop');
         assert.ok(modes.length > 2 && modes.every((m) => m === 'error'), modes.join());
+    });
+
+    // ---------- service worker (public/sw.js), com cache e rede simulados ----------
+    const PUBLIC = path.join(__dirname, '..', 'public');
+    function loadSw() {
+        const stores = new Map([['vplus-shell-v23', new Map()]]); // cache da versão anterior
+        const on = {};
+        const net = { offline: false, headers: {}, hits: 0 };
+        const key = (r) => new URL(typeof r === 'string' ? r : r.url, 'https://v.example').href;
+        const open = async (name) => {
+            if (!stores.has(name)) stores.set(name, new Map());
+            const m = stores.get(name);
+            return {
+                addAll: async (list) => list.forEach((u) => m.set(key(u), new Response('shell ' + u))),
+                put: async (r, res) => { m.set(key(r), res); },
+                match: async (r, o = {}) => (m.get(key(r)) || (o.ignoreSearch ? m.get(key(r).split('?')[0]) : undefined))?.clone()
+            };
+        };
+        vm.runInNewContext(fs.readFileSync(path.join(PUBLIC, 'sw.js'), 'utf8'), {
+            URL, Response,
+            self: { addEventListener: (type, fn) => { on[type] = fn; }, skipWaiting() {}, clients: { claim() {} }, location: { origin: 'https://v.example' } },
+            caches: { open, keys: async () => [...stores.keys()], delete: async (k) => stores.delete(k) },
+            fetch: async () => {
+                net.hits++;
+                if (net.offline) throw new TypeError('sem internet');
+                const res = new Response('rede', { headers: net.headers });
+                Object.defineProperty(res, 'type', { value: 'basic' });
+                return res;
+            }
+        });
+        const life = async (type) => { let p; on[type]({ waitUntil: (x) => { p = x; } }); await p; };
+        /** Resposta que o service worker deu, ou null se deixou o navegador cuidar do pedido. */
+        const get = async (url, { mode = 'cors', method = 'GET', headers = {} } = {}) => {
+            let p = null;
+            on.fetch({ request: { url: new URL(url, 'https://v.example').href, method, mode, headers: new Headers(headers) }, respondWith: (x) => { p = x; } });
+            const res = await p;
+            await sleep(0);
+            return res;
+        };
+        const cached = () => [...stores].flatMap(([, m]) => [...m.keys()].map((u) => u.replace('https://v.example', '')));
+        return { net, get, cached, stores, install: () => life('install'), activate: () => life('activate') };
+    }
+    await test('sw: API, painel, vídeo e downloads passam direto, sem cache', async () => {
+        const sw = loadSw();
+        for (const url of ['/api/admin/users', '/api/admin/stats', '/api/ping?x=1', '/admin', '/admin/', '/admin/admin.js', '/app/VPlusTV.apk',
+            '/download/VPlus.exe', '/src/' + 'a'.repeat(32), '/play/x/index.m3u8', '/tv', '/tv/status', '/update/status', '/update/events']) {
+            assert.equal(await sw.get(url), null, url);
+            assert.equal(await sw.get(url, { mode: 'navigate' }), null, url + ' (navegação)');
+        }
+        assert.deepEqual(sw.cached(), []);
+    });
+    await test('sw: resposta com no-store não é guardada; as outras do site são', async () => {
+        const sw = loadSw();
+        sw.net.headers = { 'Cache-Control': 'private, No-Store' };
+        assert.equal(await (await sw.get('/js/app.js')).text(), 'rede');
+        assert.deepEqual(sw.cached(), []);
+        sw.net.headers = { 'Cache-Control': 'no-cache' };
+        for (const url of ['/js/app.js', '/app-info.json', '/addon/manifest.json', '/vendor/hls-1.7.5.min.js']) await sw.get(url); // nomes parecidos com os excluídos
+        assert.deepEqual(sw.cached(), ['/js/app.js', '/app-info.json', '/addon/manifest.json', '/vendor/hls-1.7.5.min.js']);
+    });
+    await test('sw: versão nova apaga o cache antigo e abre sem internet', async () => {
+        const sw = loadSw();
+        sw.stores.get('vplus-shell-v23').set('https://v.example/api/admin/users', new Response('privado'));
+        await sw.install(); await sw.activate();
+        assert.ok(!sw.stores.has('vplus-shell-v23') && sw.stores.size === 1, [...sw.stores.keys()].join());
+        assert.ok(!sw.cached().some((u) => u.startsWith('/api')));
+        sw.net.offline = true;
+        assert.equal(await (await sw.get('/?tv=1', { mode: 'navigate' })).text(), 'shell /');
+        assert.equal(await (await sw.get('/qualquer', { mode: 'navigate' })).text(), 'shell /index.html');
+        assert.equal(await (await sw.get('/js/app.js')).text(), 'shell /js/app.js');
+    });
+    await test('sw: a lista guardada na instalação tem tudo o que a abertura precisa', async () => {
+        const sw = loadSw();
+        await sw.install();
+        const have = new Set(sw.cached());
+        for (const url of have) assert.ok(fs.existsSync(path.join(PUBLIC, url === '/' ? 'index.html' : url)), 'não existe: ' + url);
+        const html = fs.readFileSync(path.join(PUBLIC, 'index.html'), 'utf8');
+        const need = [...html.matchAll(/<(?:script|link rel="stylesheet")[^>]*(?:src|href)="(\/?[^":]+)"/g)].map((m) => '/' + m[1].replace(/^\//, ''));
+        for (const url of need) { // segue os import dos módulos
+            assert.ok(have.has(url), 'falta na lista: ' + url);
+            if (!url.endsWith('.js')) continue;
+            const code = fs.readFileSync(path.join(PUBLIC, url), 'utf8');
+            for (const m of code.matchAll(/^(?:import|export)[^'"]*?['"](\.\/[^'"]+)['"]/gm)) { const u = '/js/' + m[1].slice(2); if (!need.includes(u)) need.push(u); }
+        }
+        assert.ok(need.length > 10, 'módulos encontrados: ' + need.length);
     });
 
     fs.rmSync(TMP, { recursive: true, force: true });
