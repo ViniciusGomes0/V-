@@ -574,6 +574,25 @@ async function test(name, fn) {
         assert.equal((await call('POST', '/api/library', { token: pt2, body: { profileId: 2147483647 } })).status, 404);
     });
 
+    await test('biblioteca: teto de 5.000 itens por perfil; os que já existem continuam atualizando', async () => {
+        const p = await newProfile('Cheio');
+        const T = Date.now();
+        await pg.query(`insert into library_items (profile_id, meta_id, data, mtime)
+            select $1, 'x' || n, jsonb_build_object('id', 'x' || n, 'mtime', $2::bigint), $2::bigint from generate_series(1, 4998) n`, [p.id, T]);
+        const count = async () => (await pg.query('select count(*)::int n from library_items where profile_id = $1', [p.id])).rows[0].n;
+        const mtime = T + 1000;
+        const r = await put(p, [{ id: 'novo1', mtime }, { id: 'x1', mtime, timeOffset: 5 }, { id: 'novo2', mtime }, { id: 'novo3', mtime }, { id: 'x2', mtime, timeOffset: 6 }]);
+        assert.equal(r.status, 200); assert.equal(r.json.saved, 4); // só o novo3 fica de fora
+        assert.equal(await count(), 5000);
+        const full = await put(p, [{ id: 'novo4', mtime }, { id: 'novo1', mtime: mtime + 1, timeOffset: 7 }]);
+        assert.equal(full.status, 200); assert.equal(full.json.saved, 1);
+        assert.equal(await count(), 5000);
+        const lib = await library(p);
+        assert.equal(lib.x1.timeOffset, 5); assert.equal(lib.x2.timeOffset, 6); assert.equal(lib.novo1.timeOffset, 7);
+        assert.ok(lib.novo2 && !lib.novo3 && !lib.novo4);
+        await call('POST', '/api/profiles/delete', { token: pt2, body: { id: p.id } });
+    });
+
     // ---------- limite de tentativas (por último: bloqueia o IP de teste) ----------
     await test('limite: 10 códigos errados seguidos bloqueiam o IP (429), até o código certo', async () => {
         let last;

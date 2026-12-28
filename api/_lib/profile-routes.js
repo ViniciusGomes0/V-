@@ -8,6 +8,7 @@ const S = require('./security');
 const MAX_PROFILES = 5;
 const MAX_ITEMS_PER_PUT = 50;
 const MAX_ITEM_BYTES = 24 * 1024;
+const MAX_LIBRARY_ITEMS = 5000; // por perfil; bem acima de qualquer uso real
 // O site manda até 50 itens por vez: o corpo precisa comportar todos no tamanho máximo.
 const MAX_PUT_BYTES = 1536 * 1024;
 const META_ID = /^[\w:.\-]{1,200}$/;
@@ -159,10 +160,15 @@ async function libraryPut(req, res) {
     const { id, minMtime } = await ownProfile(userId, profileId(body.profileId));
     const items = Array.isArray(body.items) ? body.items : [];
     if (items.length > MAX_ITEMS_PER_PUT) throw new HttpError(413, 'too_large', 'Itens demais de uma vez.');
+    // Biblioteca cheia: item novo é ignorado sem erro (o app insistiria), e os que já existem seguem atualizando.
+    const [{ n }] = await query('select count(*)::int as n from library_items where profile_id = $1', [id]);
+    let room = MAX_LIBRARY_ITEMS - n;
     let saved = 0;
     for (const item of items) {
         try {
-            saved += await saveItem(id, item, minMtime);
+            const r = await saveItem(id, item, minMtime, room > 0);
+            if (r) saved++;
+            if (r && r.is_new) room--;
         } catch (e) {
             // O app reenvia o lote inteiro quando dá erro: um item impossível não pode travar os outros.
             if (!isBadData(e)) throw e;
@@ -174,23 +180,25 @@ async function libraryPut(req, res) {
 // Data adiantada que a linha já gravada (l) recebeu; max é o parâmetro com o max de serverClock.
 const lastRaw = (max) => `(case when l.mtime > ${max} then l.mtime else l.raw_mtime end)`;
 
-// Devolve 1 se gravou e 0 se o item foi ignorado.
-async function saveItem(id, item, minMtime) {
-    if (!item || typeof item !== 'object' || !META_ID.test(String(item.id || ''))) return 0;
+// Devolve { is_new } se gravou e null se o item foi ignorado.
+async function saveItem(id, item, minMtime, canAdd) {
+    if (!item || typeof item !== 'object' || !META_ID.test(String(item.id || ''))) return null;
     const sent = Number(item.mtime);
-    if (!(sent >= minMtime && sent <= MAX_DATE)) return 0; // mais velho que o perfil, ou nem é uma data
+    if (!(sent >= minMtime && sent <= MAX_DATE)) return null; // mais velho que o perfil, ou nem é uma data
     const { mtime, raw, future, max } = serverClock(Math.floor(sent));
     const json = cleanJson(JSON.stringify(future ? { ...item, mtime } : item));
-    if (json.length > MAX_ITEM_BYTES) return 0;
-    const r = await query(
-        `insert into library_items as l (profile_id, meta_id, data, mtime, raw_mtime) values ($1, $2, $3::jsonb, $4, $5)
+    if (json.length > MAX_ITEM_BYTES) return null;
+    const [row] = await query(
+        `insert into library_items as l (profile_id, meta_id, data, mtime, raw_mtime)
+         select $1::int, $2::text, $3::jsonb, $4::bigint, $5::bigint
+         where $8::boolean or exists (select 1 from library_items where profile_id = $1::int and meta_id = $2::text)
          on conflict (profile_id, meta_id) do update set data = excluded.data, mtime = excluded.mtime,
             raw_mtime = coalesce(excluded.raw_mtime, ${lastRaw('$6')})
          where (l.mtime < excluded.mtime or l.mtime > $6) and ${lastRaw('$6')} is distinct from $7::bigint
-         returning meta_id`,
-        [id, item.id, json, mtime, future, max, raw]
+         returning (xmax = 0) as is_new`, // xmax = 0: linha criada agora, não atualizada
+        [id, String(item.id), json, mtime, future, max, raw, canAdd]
     );
-    return r.length;
+    return row || null;
 }
 
 // ---------------------------------------------------------------------------
