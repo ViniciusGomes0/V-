@@ -5,6 +5,8 @@
 const http = require('http');
 const assert = require('assert/strict');
 const crypto = require('crypto');
+const path = require('path');
+const { spawn } = require('child_process');
 
 process.env.APP_SECRET = crypto.randomBytes(32).toString('base64url');
 process.env.ADMIN_TOTP_SECRET = 'JBSWY3DPEHPK3PXP';
@@ -649,6 +651,30 @@ async function test(name, fn) {
         await call('POST', `/api/admin/users/${c.user.id}/update`, { cookie, body: { maxDevices: 1 } });
         assert.equal((await login(a)).status, 403);
         assert.equal((await login(b)).status, 200);
+    });
+
+    // ---------- servidor de desenvolvimento ----------
+    await test('dev-api: endereço malformado devolve 400 e o servidor continua', async () => {
+        const probe = http.createServer();
+        await new Promise((r) => probe.listen(0, '127.0.0.1', r));
+        const port = probe.address().port;
+        await new Promise((r) => probe.close(r));
+        // Vazias, para o .env.local não mandar usar o banco de verdade nem os segredos de lá.
+        const env = { ...process.env, PORT: String(port), DATABASE_URL: '', ADMIN_PASSWORD_HASH: '' };
+        const child = spawn(process.execPath, [path.join(__dirname, 'dev-api.js')], { env });
+        let out = '';
+        child.stdout.on('data', (d) => { out += d; });
+        child.stderr.on('data', (d) => { out += d; });
+        const get = (url) => new Promise((resolve, reject) => {
+            http.get({ host: '127.0.0.1', port, path: url, agent: false }, (res) => { res.resume(); resolve([res.statusCode, res.headers['content-type']]); }).on('error', reject);
+        });
+        try {
+            for (let i = 0; i < 100 && !out.includes('Site:') && child.exitCode === null; i++) await new Promise((r) => setTimeout(r, 100));
+            assert.match(out, /PGlite/, 'tem que usar o banco em memória');
+            for (const url of ['/%', '/%E0%A4%A', '//']) assert.equal((await get(url))[0], 400, url);
+            assert.equal((await get('/'))[0], 200);
+            assert.match((await get('/api/nada'))[1], /json/); // a API continua respondendo
+        } finally { child.kill(); }
     });
 
     // ---------- limite de tentativas (por último: bloqueia o IP de teste) ----------

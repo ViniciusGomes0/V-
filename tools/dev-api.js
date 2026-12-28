@@ -46,7 +46,14 @@ async function main() {
     };
 
     http.createServer((req, res) => {
-        const url = new URL(req.url, 'http://x');
+        let url, p;
+        try {
+            url = new URL(req.url, 'http://x');
+            p = decodeURIComponent(url.pathname);
+        } catch { // "%" malformado (ex.: /%)
+            res.statusCode = 400;
+            return res.end('endereço inválido');
+        }
         if (url.pathname.startsWith('/api/')) {
             // Imita o rewrite do vercel.json.
             req.url = `/api/index?r=${encodeURIComponent(url.pathname.slice(5))}`;
@@ -55,7 +62,6 @@ async function main() {
             }
             return api(req, res);
         }
-        let p = decodeURIComponent(url.pathname);
         if (p === '/admin') p = '/admin/';
         if (p.endsWith('/')) p += 'index.html';
         const file = path.normalize(path.join(PUBLIC, p));
