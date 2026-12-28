@@ -22,8 +22,11 @@ async function login(req, res) {
     send(res, 200, { ok: true }, { 'Set-Cookie': S.adminCookie(req, S.signAdmin(), S.ADMIN_TTL_MS / 1000) });
 }
 
-function logout(req, res) {
-    send(res, 200, { ok: true }, { 'Set-Cookie': S.adminCookie(req, '', 0) });
+async function logout(req, res) {
+    requireJson(req);
+    res.setHeader('Set-Cookie', S.adminCookie(req, '', 0)); // sai deste navegador mesmo se o banco falhar
+    await S.revokeAdmin(req);
+    send(res, 200, { ok: true });
 }
 
 async function stats(req, res) {

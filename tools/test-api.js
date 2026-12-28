@@ -393,6 +393,33 @@ async function test(name, fn) {
         clock += 60_000;
     });
 
+    // ---------- sair do painel ----------
+    await test('admin: sair invalida o cookie no servidor, só o dele', async () => {
+        const enter = async () => (await adminLogin(nextOtp(), { ip: '10.3.0.1' })).headers.get('set-cookie').split(';')[0];
+        const mine = await enter();
+        const other = await enter();
+        assert.notEqual(mine, other);
+        assert.equal((await call('GET', '/api/admin/stats', { cookie: mine })).status, 200);
+        assert.equal((await call('POST', '/api/admin/logout', { cookie: mine, raw: '', headers: { 'Content-Type': 'text/plain' } })).status, 415);
+        assert.equal((await call('GET', '/api/admin/stats', { cookie: mine })).status, 200);
+        const out = await call('POST', '/api/admin/logout', { cookie: mine, body: {} });
+        assert.equal(out.status, 200); assert.match(out.headers.get('set-cookie'), /vp_admin=;.*Max-Age=0/);
+        assert.equal((await call('GET', '/api/admin/stats', { cookie: mine })).status, 401);
+        assert.equal((await call('POST', '/api/admin/users', { cookie: mine, body: { label: 'x' } })).status, 401);
+        assert.equal((await call('GET', '/api/admin/stats', { cookie: other })).status, 200);
+        // Repetir, ou sair sem cookie, com cookie falso ou no formato antigo, não dá erro nem grava nada.
+        const revoked = async () => (await pg.query('select count(*)::int n from admin_revoked')).rows[0].n;
+        assert.equal(await revoked(), 1);
+        for (const c of [mine, undefined, 'vp_admin=lixo', 'vp_admin=9999999999999.abc.def']) assert.equal((await call('POST', '/api/admin/logout', { cookie: c, body: {} })).status, 200);
+        assert.equal(await revoked(), 1);
+    });
+    await test('admin: cookie do formato antigo (sem identificador) não vale mais', async () => {
+        const exp = String(Date.now() + 3600_000);
+        const key = crypto.createHmac('sha256', process.env.APP_SECRET).update('admin-cookie').digest();
+        const mac = crypto.createHmac('sha256', key).update(exp).digest('base64url');
+        assert.equal((await call('GET', '/api/admin/stats', { cookie: `vp_admin=${exp}.${mac}` })).status, 401);
+    });
+
     // ---------- limite de tentativas (por último: bloqueia o IP de teste) ----------
     await test('limite: 10 códigos errados seguidos bloqueiam o IP (429), até o código certo', async () => {
         let last;

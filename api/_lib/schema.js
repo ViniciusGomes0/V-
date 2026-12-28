@@ -40,6 +40,12 @@ create table if not exists admin_totp (
     last_step bigint  not null
 );
 
+-- Cookies do painel encerrados em "Sair", guardados até a hora em que venceriam.
+create table if not exists admin_revoked (
+    id         text        primary key,
+    expires_at timestamptz not null
+);
+
 -- Perfis (estilo Netflix): cada código de acesso tem até 5, cada um com o seu histórico.
 create table if not exists profiles (
     id         integer generated always as identity primary key,

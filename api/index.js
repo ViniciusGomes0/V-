@@ -40,7 +40,7 @@ async function route(req, res) {
     if (method === 'POST' && path === 'admin/login') return admin.login(req, res);
     if (method === 'POST' && path === 'admin/logout') return admin.logout(req, res);
 
-    S.requireAdmin(req);
+    await S.requireAdmin(req);
     if (method === 'GET' && path === 'admin/stats') return admin.stats(req, res);
     if (method === 'GET' && path === 'admin/users') return admin.listUsers(req, res);
     if (method === 'POST' && path === 'admin/users') return admin.createUser(req, res);

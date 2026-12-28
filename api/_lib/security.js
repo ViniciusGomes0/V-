@@ -168,10 +168,13 @@ function cookieKey() {
     return crypto.createHmac('sha256', secret).update('admin-cookie').digest();
 }
 
+const adminMac = (exp, id) => crypto.createHmac('sha256', cookieKey()).update(`${exp}.${id}`).digest('base64url');
+
+// vencimento.identificador.assinatura — o identificador permite encerrar este cookie em "Sair".
 function signAdmin() {
     const exp = String(Date.now() + ADMIN_TTL_MS);
-    const mac = crypto.createHmac('sha256', cookieKey()).update(exp).digest('base64url');
-    return `${exp}.${mac}`;
+    const id = crypto.randomBytes(16).toString('base64url');
+    return `${exp}.${id}.${adminMac(exp, id)}`;
 }
 
 function adminCookie(req, value, maxAgeSec) {
@@ -179,15 +182,29 @@ function adminCookie(req, value, maxAgeSec) {
     return `${ADMIN_COOKIE}=${value}; Path=/api/admin; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSec}${secure}`;
 }
 
-function requireAdmin(req) {
+// Cookie com assinatura válida e dentro do prazo → { id, exp }; senão null. Não olha os encerrados.
+function readAdminCookie(req) {
     const m = new RegExp(`(?:^|;\\s*)${ADMIN_COOKIE}=([^;]+)`).exec(req.headers.cookie || '');
-    const fail = () => new HttpError(401, 'unauthorized', 'Entre no painel.');
-    if (!m) throw fail();
-    const [exp, mac] = m[1].split('.');
-    if (!exp || !mac || !(Number(exp) > Date.now())) throw fail();
-    const want = crypto.createHmac('sha256', cookieKey()).update(exp).digest('base64url');
-    const a = Buffer.from(mac), b = Buffer.from(want);
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) throw fail();
+    if (!m) return null;
+    const [exp, id, mac] = m[1].split('.');
+    if (!exp || !id || !mac || !(Number(exp) > Date.now())) return null;
+    const a = Buffer.from(mac), b = Buffer.from(adminMac(exp, id));
+    return a.length === b.length && crypto.timingSafeEqual(a, b) ? { id, exp: Number(exp) } : null;
+}
+
+async function requireAdmin(req) {
+    const cookie = readAdminCookie(req);
+    if (!cookie || (await query('select 1 from admin_revoked where id = $1', [cookie.id])).length) {
+        throw new HttpError(401, 'unauthorized', 'Entre no painel.');
+    }
+}
+
+async function revokeAdmin(req) {
+    const cookie = readAdminCookie(req);
+    if (!cookie) return;
+    await query('insert into admin_revoked (id, expires_at) values ($1, $2) on conflict (id) do nothing', [cookie.id, new Date(cookie.exp)]);
+    // Folga de 1 dia: um relógio diferente entre a função e o banco não pode ressuscitar um cookie.
+    await query(`delete from admin_revoked where expires_at < now() - interval '1 day'`);
 }
 
 module.exports = {
@@ -195,5 +212,5 @@ module.exports = {
     ipKey, withAttempt,
     SESSION_DAYS, ONLINE_SECONDS, bearer,
     hashPassword, verifyPassword, totp, verifyTotp, consumeTotpStep, base32Encode,
-    signAdmin, adminCookie, requireAdmin, ADMIN_TTL_MS
+    signAdmin, adminCookie, requireAdmin, revokeAdmin, ADMIN_TTL_MS
 };
