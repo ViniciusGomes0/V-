@@ -18,9 +18,18 @@ public class ApkProvider extends ContentProvider {
     static final String NAME = "VPlusTV.apk";
 
     static File file(android.content.Context ctx) {
+        return new File(dir(ctx), NAME);
+    }
+
+    /** Onde o download é gravado; só vira file() depois de conferido (MainActivity.isOurUpdate). */
+    static File download(android.content.Context ctx) {
+        return new File(dir(ctx), "download.apk");
+    }
+
+    private static File dir(android.content.Context ctx) {
         File dir = new File(ctx.getCacheDir(), "update");
         dir.mkdirs();
-        return new File(dir, NAME);
+        return dir;
     }
 
     static Uri uri() {

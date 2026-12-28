@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Build;
@@ -31,6 +33,8 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.Arrays;
+import java.util.HashSet;
 
 /**
  * V+ TV: o site do V+ em tela cheia, feito para o controle remoto da TV box.
@@ -376,8 +380,8 @@ public class MainActivity extends Activity {
             if (downloading) return;
             downloading = true;
             new Thread(() -> {
+                File out = ApkProvider.download(MainActivity.this);
                 try {
-                    File out = ApkProvider.file(MainActivity.this);
                     HttpURLConnection c = (HttpURLConnection) new URL(home + "app/VPlusTV.apk").openConnection();
                     c.setConnectTimeout(15000);
                     c.setReadTimeout(30000);
@@ -394,8 +398,11 @@ public class MainActivity extends Activity {
                         }
                     }
                     if (c.getResponseCode() != 200 || out.length() < 1024) throw new Exception("download");
+                    // O instalador nunca vê um arquivo que ainda não foi conferido.
+                    if (!isOurUpdate(out) || !out.renameTo(ApkProvider.file(MainActivity.this))) throw new Exception("apk");
                     runOnUiThread(MainActivity.this::openInstaller);
                 } catch (Exception e) {
+                    out.delete();
                     status("error", 0);
                 } finally {
                     downloading = false;
@@ -442,9 +449,36 @@ public class MainActivity extends Activity {
                 "window.vplusUpdateStatus && window.vplusUpdateStatus('" + state + "'," + pct + ")", null));
     }
 
+    /**
+     * O arquivo é mesmo uma versão do V+ TV? O Android já recusa atualizar o app com outra assinatura,
+     * mas instalaria como app novo um pacote com outro nome. GET_SIGNATURES é antigo, mas é o único que
+     * funciona num arquivo do Android 5 ao atual (o substituto volta vazio no Android 9).
+     */
+    @SuppressWarnings("deprecation")
+    private boolean isOurUpdate(File apk) {
+        try {
+            PackageManager pm = getPackageManager();
+            PackageInfo mine = pm.getPackageInfo(getPackageName(), PackageManager.GET_SIGNATURES);
+            PackageInfo next = pm.getPackageArchiveInfo(apk.getPath(), PackageManager.GET_SIGNATURES);
+            return next != null && getPackageName().equals(next.packageName)
+                    && next.versionCode >= mine.versionCode
+                    && next.signatures != null && next.signatures.length > 0
+                    && new HashSet<>(Arrays.asList(next.signatures)).equals(new HashSet<>(Arrays.asList(mine.signatures)));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     /** Abre o instalador do Android com o APK baixado. Sem permissão ainda: leva às configurações (só na 1ª vez). */
     @SuppressWarnings("deprecation")
     private void openInstaller() {
+        // Confere também aqui: ao voltar das configurações, o arquivo pode ter vindo de uma versão antiga do app.
+        if (!isOurUpdate(ApkProvider.file(this))) {
+            ApkProvider.file(this).delete();
+            setPendingInstall(false);
+            status("error", 0);
+            return;
+        }
         if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
             setPendingInstall(true);
             status("permission", 0);
