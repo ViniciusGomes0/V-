@@ -16,6 +16,15 @@ const META_ID = /^[\w:.\-]{1,200}$/;
 // A folga cobre relógio de aparelho um pouco atrasado.
 const CLOCK_SLACK_MS = 10 * 60 * 1000;
 
+const MAX_DATE = 8.64e15; // maior data que o JavaScript representa
+
+// O PostgreSQL recusa em jsonb o caractere nulo e metade de um emoji (texto cortado no meio).
+// Limpar no JSON pronto pega textos e chaves em qualquer nível; "\\" sai inteiro para não confundir.
+const cleanJson = (json) => json.replace(/\\(u0000|ud[89a-f][0-9a-f]{2}|.)/g, (m, c) => (c === 'u0000' ? '' : c.length > 1 ? '\ufffd' : m));
+
+// Erros do PostgreSQL causados pelo próprio dado (classe 22) ou por ele ser complexo demais (54).
+const isBadData = (e) => e instanceof RangeError || /^(22|54)/.test(e.code || '');
+
 // Mesma regra do ping: sessão não revogada, vista nos últimos 30 dias, usuário liberado.
 async function sessionUserId(req) {
     const token = S.bearer(req);
@@ -130,21 +139,31 @@ async function libraryPut(req, res) {
     if (items.length > MAX_ITEMS_PER_PUT) throw new HttpError(413, 'too_large', 'Itens demais de uma vez.');
     let saved = 0;
     for (const item of items) {
-        if (!item || typeof item !== 'object' || !META_ID.test(String(item.id || ''))) continue;
-        const mtime = Number(item.mtime);
-        if (!Number.isFinite(mtime) || mtime < minMtime) continue; // mais velho que o perfil
-        const json = JSON.stringify(item);
-        if (json.length > MAX_ITEM_BYTES) continue;
-        const r = await query(
-            `insert into library_items (profile_id, meta_id, data, mtime) values ($1, $2, $3::jsonb, $4)
-             on conflict (profile_id, meta_id) do update set data = excluded.data, mtime = excluded.mtime
-             where library_items.mtime < excluded.mtime
-             returning meta_id`,
-            [id, item.id, json, Math.floor(mtime)]
-        );
-        saved += r.length;
+        try {
+            saved += await saveItem(id, item, minMtime);
+        } catch (e) {
+            // O app reenvia o lote inteiro quando dá erro: um item impossível não pode travar os outros.
+            if (!isBadData(e)) throw e;
+        }
     }
     send(res, 200, { ok: true, saved });
+}
+
+// Devolve 1 se gravou e 0 se o item foi ignorado.
+async function saveItem(id, item, minMtime) {
+    if (!item || typeof item !== 'object' || !META_ID.test(String(item.id || ''))) return 0;
+    const mtime = Number(item.mtime);
+    if (!(mtime >= minMtime && mtime <= MAX_DATE)) return 0; // mais velho que o perfil, ou nem é uma data
+    const json = cleanJson(JSON.stringify(item));
+    if (json.length > MAX_ITEM_BYTES) return 0;
+    const r = await query(
+        `insert into library_items (profile_id, meta_id, data, mtime) values ($1, $2, $3::jsonb, $4)
+         on conflict (profile_id, meta_id) do update set data = excluded.data, mtime = excluded.mtime
+         where library_items.mtime < excluded.mtime
+         returning meta_id`,
+        [id, item.id, json, Math.floor(mtime)]
+    );
+    return r.length;
 }
 
 // ---------------------------------------------------------------------------
@@ -158,7 +177,7 @@ function cleanAddonUrls(v) {
     if (!Array.isArray(v) || v.length > MAX_ADDONS) throw new HttpError(400, 'bad_addons', 'Lista de addons inválida.');
     const out = [];
     for (const raw of v) {
-        const s = String(raw || '');
+        const s = JSON.parse(cleanJson(JSON.stringify(String(raw || ''))));
         let u;
         try { u = new URL(s); } catch { throw new HttpError(400, 'bad_addons', 'Endereço de addon inválido.'); }
         if (!/^https?:$/.test(u.protocol) || s.length > MAX_ADDON_URL) throw new HttpError(400, 'bad_addons', 'Endereço de addon inválido.');
@@ -181,7 +200,7 @@ async function addonsPut(req, res) {
     const body = await readJson(req, 160 * 1024);
     const urls = cleanAddonUrls(body.urls);
     const mtime = Math.floor(Number(body.mtime));
-    if (!Number.isFinite(mtime) || mtime <= 0) throw new HttpError(400, 'bad_request', 'Data inválida.');
+    if (!(mtime > 0 && mtime <= MAX_DATE)) throw new HttpError(400, 'bad_request', 'Data inválida.');
     await query(
         `insert into account_addons (user_id, urls, mtime) values ($1, $2::jsonb, $3)
          on conflict (user_id) do update set urls = excluded.urls, mtime = excluded.mtime

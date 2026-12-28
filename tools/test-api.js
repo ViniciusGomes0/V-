@@ -454,6 +454,45 @@ async function test(name, fn) {
         }
     });
 
+    // ---------- itens ruins não travam a sincronização ----------
+    const newProfile = async (name) => (await call('POST', '/api/profiles/create', { token: pt2, body: { name } })).json.profile;
+    const put = (p, items) => call('POST', '/api/library/put', { token: pt2, body: { profileId: p.id, items } });
+    const library = async (p) => Object.fromEntries((await call('POST', '/api/library', { token: pt2, body: { profileId: p.id } })).json.items.map((i) => [i.id, i]));
+    await test('biblioteca: item ruim é ignorado ou limpo e os outros são salvos', async () => {
+        const p = await newProfile('Ruins');
+        const mtime = Date.now();
+        const deep = '['.repeat(9000) + ']'.repeat(9000); // vai como texto: nem o JSON.stringify do teste aguenta
+        const items = [
+            { id: 'nulo', mtime, preview: { name: 'A\u0000B', tags: ['x\u0000'], ['k\u0000']: 1 }, barra: '\\u0000' },
+            { id: 'emoji', mtime, name: 'corta \ud83d', ok: '😀' },
+            { id: 'gigante', mtime: 1e300 },
+            { id: 'sem-data' }, null, 7, { id: 'id ruim', mtime },
+            { id: 'fundo', mtime, deep: 'FUNDO' },
+            { id: 'bom', mtime, timeOffset: 42 }
+        ];
+        const r = await call('POST', '/api/library/put', { token: pt2, raw: JSON.stringify({ profileId: p.id, items }).replace('"FUNDO"', deep) });
+        assert.equal(r.status, 200);
+        const lib = await library(p);
+        assert.equal(lib.bom.timeOffset, 42);
+        assert.deepEqual(lib.nulo.preview, { name: 'AB', tags: ['x'], k: 1 });
+        assert.equal(lib.nulo.barra, '\\u0000'); // barra + "u0000" escritos de verdade continuam
+        assert.equal(lib.emoji.name, 'corta \ufffd'); assert.equal(lib.emoji.ok, '😀');
+        for (const id of ['gigante', 'sem-data', 'id ruim']) assert.ok(!lib[id], id);
+        await call('POST', '/api/profiles/delete', { token: pt2, body: { id: p.id } });
+    });
+    await test('nomes e addons: \\u0000 e emoji cortado não dão 500', async () => {
+        const p = (await call('POST', '/api/profiles/create', { token: pt2, body: { name: 'N\u0000il' } })).json.profile;
+        assert.equal(p.name, 'Nil');
+        const upd = await call('POST', '/api/profiles/update', { token: pt2, body: { id: p.id, name: 'a'.repeat(19) + '😀' } });
+        assert.equal(upd.status, 200);
+        await call('POST', '/api/profiles/delete', { token: pt2, body: { id: p.id } });
+        const addons = (urls, mtime = Date.now()) => call('POST', '/api/addons/put', { token: pt2, body: { urls, mtime } });
+        const r = await addons(['https://a.example/x\u0000y/manifest.json', 'https://a.example/\ud83d/manifest.json']);
+        assert.equal(r.status, 200);
+        assert.deepEqual(r.json.urls, ['https://a.example/xy/manifest.json', 'https://a.example/\ufffd/manifest.json']);
+        assert.equal((await addons([], 1e300)).status, 400);
+    });
+
     // ---------- limite de tentativas (por último: bloqueia o IP de teste) ----------
     await test('limite: 10 códigos errados seguidos bloqueiam o IP (429), até o código certo', async () => {
         let last;
