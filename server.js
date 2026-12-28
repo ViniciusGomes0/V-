@@ -127,19 +127,33 @@ function serveStatic(urlPath, res) {
     res.end(data);
 }
 
+/**
+ * Envia um arquivo do disco. Abre antes de responder: se ele sumiu (a faxina apaga pedaços), chama
+ * missing() em vez de derrubar o app. Erro no meio corta só esta resposta, e o arquivo é fechado
+ * também quando o cliente desconecta.
+ */
+function sendFile(file, res, headers, missing) {
+    fs.open(file, 'r', (err, fd) => {
+        if (err) return missing();
+        fs.fstat(fd, (statErr, stat) => {
+            if (statErr || res.destroyed) {
+                fs.close(fd, () => {});
+                return statErr ? missing() : undefined;
+            }
+            res.writeHead(200, { ...headers, 'Content-Length': stat.size });
+            pipeline(fs.createReadStream(file, { fd }), res).catch(() => {});
+        });
+    });
+}
+
 /** Download do instalador (só no servidor de desenvolvimento/site). */
 function serveDownload(res) {
-    fs.stat(DIST_EXE, (err, stat) => {
-        if (err) {
-            res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-            return res.end('O instalador ainda não foi gerado. Rode: node prototipo/build-app.js');
-        }
-        res.writeHead(200, {
-            'Content-Type': 'application/vnd.microsoft.portable-executable',
-            'Content-Length': stat.size,
-            'Content-Disposition': 'attachment; filename="VPlus.exe"'
-        });
-        fs.createReadStream(DIST_EXE).pipe(res);
+    sendFile(DIST_EXE, res, {
+        'Content-Type': 'application/vnd.microsoft.portable-executable',
+        'Content-Disposition': 'attachment; filename="VPlus.exe"'
+    }, () => {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('O instalador ainda não foi gerado. Rode: node prototipo/build-app.js');
     });
 }
 
@@ -950,6 +964,14 @@ function startTranscode(session) {
     const out = fs.createWriteStream(session.file);
     const proc = spawn(FFMPEG_EXE, ffmpegArgs(session), { windowsHide: true });
     session.proc = proc;
+    // Disco cheio ou sem permissão: para a conversão e avisa na janela (sem isto, o app fecharia).
+    out.on('error', (e) => {
+        session.writeError = true;
+        session.error = `não consegui gravar o vídeo convertido: ${e.message}`;
+        dlnaLog(session.error);
+        proc.stdout.resume(); // esvazia a saída, senão o fim do ffmpeg nunca chega
+        try { proc.kill(); } catch { /* já saiu */ }
+    });
     proc.on('error', (e) => { session.error = e.message; });
     let err = '';
     let partial = '';
@@ -972,6 +994,7 @@ function startTranscode(session) {
         }
     });
     proc.stdout.on('data', (chunk) => {
+        if (session.writeError) return;
         session.bytes += chunk.length;
         if (!out.write(chunk)) { proc.stdout.pause(); out.once('drain', () => { if (!session.resting) proc.stdout.resume(); }); }
         // Bem à frente da TV: descansa (poupa disco e a fonte) e zera a medida de velocidade,
@@ -991,7 +1014,7 @@ function startTranscode(session) {
     });
     proc.on('close', (code) => {
         // O filme parou no meio (fonte caiu) não é "terminou": a janela avisa ou troca de fonte.
-        if (!session.stopped && session.duration && session.start + session.outSec < session.duration - 60) session.cut = true;
+        if (!session.stopped && !session.writeError && session.duration && session.start + session.outSec < session.duration - 60) session.cut = true;
         out.end(() => { session.done = true; });
         if (session.proc === proc) session.proc = null;
         if (code && err && !session.stopped) { session.error = err.trim().split('\n').pop(); dlnaLog('ffmpeg:', session.error); }
@@ -1004,6 +1027,7 @@ function waitForBuffer(session) {
         const t0 = Date.now();
         const tick = () => {
             if (session.stopped) return reject(new Error('cancelado'));
+            if (session.writeError) return reject(new Error(session.error));
             const fast = session.outSec >= READY_FAST_SECONDS && session.speed >= READY_FAST_SPEED;
             if (fast || session.outSec >= READY_SECONDS || (!session.outSec && session.bytes >= READY_BYTES) || (session.done && session.bytes > 0)) return resolve();
             if (session.done) return reject(new Error(session.error || 'o conversor não gerou vídeo'));
@@ -1023,7 +1047,7 @@ function streamGrowingFile(session, req, res) {
     let offset = 0;
     let closed = false;
     const buf = Buffer.alloc(256 * 1024);
-    req.on('close', () => { closed = true; if (fd !== null) fs.close(fd, () => {}); });
+    res.on('close', () => { closed = true; if (fd !== null) fs.close(fd, () => {}); });
     const pump = () => {
         if (closed || session.stopped) return res.end();
         if (offset >= session.bytes) {
@@ -1033,6 +1057,10 @@ function streamGrowingFile(session, req, res) {
         const len = Math.min(buf.length, session.bytes - offset);
         fs.read(fd, buf, 0, len, offset, (err, n) => {
             if (err || closed) return res.end();
+            if (!n) { // ainda não chegou ao disco (ou a gravação falhou, e aí não vem mais nada)
+                if (session.done) return res.end();
+                return setTimeout(pump, 50);
+            }
             offset += n;
             session.sent = Math.max(session.sent, offset);
             if (res.write(buf.subarray(0, n))) setImmediate(pump);
@@ -1041,6 +1069,7 @@ function streamGrowingFile(session, req, res) {
     };
     fs.open(session.file, 'r', (err, opened) => {
         if (err) { res.end(); return; }
+        if (closed) { fs.close(opened, () => {}); return; } // a TV saiu antes de o arquivo abrir
         fd = opened;
         pump();
     });
@@ -1755,12 +1784,8 @@ function handlePlayRoute(urlPath, req, res) {
     }
     const n = Number(m[3]);
     waitSegment(p, n).then(() => {
-        const file = segFile(p, n);
-        fs.stat(file, (err, st) => {
-            if (err) return sendJSON(res, 503, { err: 'pedaço indisponível' });
-            res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': st.size, 'Cache-Control': 'no-store' });
-            fs.createReadStream(file).pipe(res);
-        });
+        sendFile(segFile(p, n), res, { 'Content-Type': 'video/mp2t', 'Cache-Control': 'no-store' },
+            () => sendJSON(res, 503, { err: 'pedaço indisponível' }));
     }).catch((e) => { if (!res.headersSent) sendJSON(res, 503, { err: e.message }); });
 }
 

@@ -1,0 +1,218 @@
+#!/usr/bin/env node
+// Teste do servidor local (server.js), sem dependências, internet, TV nem ffmpeg de verdade.
+//   node tools/test-server.js
+// Sobe o server.js numa porta livre, com as pastas do usuário apontando para um lugar temporário.
+
+const http = require('http');
+const net = require('net');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const assert = require('assert/strict');
+const dgram = require('dgram');
+const childProcess = require('child_process');
+const { EventEmitter } = require('events');
+const { PassThrough, Writable } = require('stream');
+
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'vplus-test-'));
+Object.assign(process.env, { USERPROFILE: TMP, HOME: TMP, LOCALAPPDATA: TMP, VPLUS_HOME: path.join(TMP, 'app'), VPLUS_FFMPEG: process.execPath });
+delete process.env.HOST;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn, what, ms = 5000) {
+    for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(20)) { const v = await fn(); if (v) return v; }
+    throw new Error('não aconteceu a tempo: ' + what);
+}
+
+// No VPlus.exe um erro sem tratamento encerra o app. Aqui ele reprova o teste em que aconteceu.
+const crashes = [];
+process.on('uncaughtException', (e) => crashes.push(e));
+process.on('unhandledRejection', (e) => crashes.push(e));
+
+const results = [];
+let passed = 0;
+async function test(name, fn) {
+    crashes.length = 0;
+    try {
+        await fn();
+        await sleep(30);
+        if (crashes.length) throw new Error('o app teria fechado: ' + crashes[0].message);
+        passed++; results.push(`  ok   ${name}`);
+    } catch (e) { results.push(`  FAIL ${name}\n       ${e.message.split('\n').join('\n       ')}`); process.exitCode = 1; }
+}
+
+// ---------- ffmpeg de mentira ----------
+const SEGMENT = Buffer.alloc(8 * 1024 * 1024, 7);
+childProcess.spawn = (exe, args) => {
+    const p = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), killed: false });
+    const close = (code) => { if (!p.closed) { p.closed = true; p.stdout.end(); p.stdout.resume(); p.stderr.end(); setImmediate(() => p.emit('close', code)); } };
+    p.kill = () => { p.killed = true; close(null); };
+    if (args.includes('hls')) { // conversão para a janela: grava os pedaços
+        const file = args[args.indexOf('-hls_segment_filename') + 1];
+        for (let n = 0; n < 3; n++) fs.writeFileSync(file.replace('%d', n), SEGMENT);
+    } else if (args.includes('mpegts')) { // conversão para a TV: manda vídeo até ser encerrado
+        p.stderr.write('out_time_us=40000000\nspeed=5.0x\n');
+        const timer = setInterval(() => { if (p.closed) clearInterval(timer); else p.stdout.write(Buffer.alloc(64 * 1024)); }, 5);
+    } else { // só leitura dos codecs
+        p.stderr.write('Duration: 00:01:00.00\nStream #0:0: Video: h264, yuv420p, 1920x1080\n');
+        setTimeout(() => close(1), 5);
+    }
+    return p;
+};
+
+// ---------- rede de mentira: aparelhos em 192.168.77.x ----------
+const lan = new Map();  // endereço → (opções) => Response
+const asked = [];       // endereços de fora do computador que o server.js acessou
+let ssdp = [];          // [{ ip, location }] de quem responde à busca
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (url, options = {}) => {
+    const u = new URL(url);
+    if (u.hostname === '127.0.0.1') return realFetch(url, options);
+    asked.push(u.href);
+    const handler = lan.get(u.href);
+    if (!handler) throw new TypeError('fetch failed');
+    return handler(options);
+};
+dgram.createSocket = () => {
+    const sock = Object.assign(new EventEmitter(), {
+        bind(...args) { setImmediate(args.pop()); }, setMulticastInterface() {}, send() {}, close() {}
+    });
+    setTimeout(() => ssdp.forEach(({ ip, location }) => sock.emit('message', Buffer.from(`HTTP/1.1 200 OK\r\nLOCATION: ${location}\r\n\r\n`), { address: ip })), 5);
+    return sock;
+};
+os.networkInterfaces = () => ({ rede: [{ address: '192.168.77.10', family: 'IPv4', internal: false }] });
+const realListen = net.Server.prototype.listen;
+net.Server.prototype.listen = function (port, host, ...rest) {
+    if (host !== '192.168.77.10') return realListen.call(this, port, host, ...rest);
+    // Servidor de mídia da TV: atende em 127.0.0.1 e vê o pedido chegando do IP dela.
+    this.prependListener('connection', (s) => Object.defineProperty(s, 'remoteAddress', { value: '192.168.77.20' }));
+    return realListen.call(this, port, '127.0.0.1', ...rest);
+};
+
+const service = (kind, url) => `<service><serviceType>urn:schemas-upnp-org:service:${kind}:1</serviceType><controlURL>${url}</controlURL></service>`;
+/** Uma TV que responde em location; urlBase e control como a TV os descreveria. */
+function fakeTv({ ip, name, control = '/avt', connection = '/cm', urlBase = '', padding = '' }) {
+    const location = `http://${ip}:9197/desc.xml`;
+    ssdp.push({ ip, location });
+    lan.set(location, () => new Response(`<root>${urlBase ? `<URLBase>${urlBase}</URLBase>` : ''}<device><friendlyName>${name}</friendlyName><UDN>uuid:${name}</UDN>${padding}<serviceList>${service('AVTransport', control)}${service('ConnectionManager', connection)}</serviceList></device></root>`));
+    for (const p of ['/avt', '/cm']) lan.set(`http://${ip}:9197${p}`, () => new Response('<ok/>'));
+}
+
+(async () => {
+    const free = net.createServer();
+    await new Promise((r) => free.listen(0, '127.0.0.1', r));
+    const port = free.address().port;
+    await new Promise((r) => free.close(r));
+    process.env.PORT = String(port);
+    const log = console.log;
+    console.log = () => {}; // mensagens do servidor
+    require('../server.js');
+
+    // http.request deixa mandar Host, Origin e Sec-Fetch-Site, que o fetch não permite.
+    const request = (method, url, { headers = {}, body } = {}) => new Promise((resolve, reject) => {
+        const req = http.request({ host: '127.0.0.1', port, method, path: url, headers, agent: false }, (res) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('error', reject);
+            res.on('end', () => {
+                const raw = Buffer.concat(chunks);
+                let json = null;
+                try { json = JSON.parse(raw.toString()); } catch { /* não é JSON */ }
+                resolve({ status: res.statusCode, headers: res.headers, raw, json });
+            });
+        });
+        req.on('error', reject);
+        req.end(body === undefined ? undefined : JSON.stringify(body));
+    });
+    await until(() => request('GET', '/app-info.json').then(() => true, () => false), 'o servidor abrir');
+
+    const media = http.createServer((req, res) => { res.writeHead(200, { 'Content-Type': 'video/mp4' }); res.end('video'); });
+    await new Promise((r) => media.listen(0, '127.0.0.1', r));
+    const movie = `http://127.0.0.1:${media.address().port}/filme.mp4`;
+
+    // ---------- arquivos de vídeo ----------
+    const startPlay = async () => (await request('POST', '/play/start', { body: { url: movie } })).json;
+    await test('play: entrega o pedaço convertido inteiro', async () => {
+        const { id } = await startPlay();
+        const r = await request('GET', `/play/${id}/0.ts`);
+        assert.equal(r.status, 200); assert.equal(r.headers['content-type'], 'video/mp2t');
+        assert.equal(Number(r.headers['content-length']), SEGMENT.length); assert.ok(r.raw.equals(SEGMENT));
+    });
+    await test('play: pedaço apagado na hora de abrir → 503, e o app continua', async () => {
+        const { id } = await startPlay();
+        assert.equal((await request('GET', `/play/${id}/0.ts`)).status, 200);
+        const { stat, open } = fs;
+        // A faxina apaga o arquivo no pior momento: depois do stat e antes da abertura.
+        fs.stat = (file, ...rest) => { const cb = rest.pop(); stat(file, ...rest, (...r) => { if (/1\.ts$/.test(file)) fs.rmSync(file, { force: true }); cb(...r); }); };
+        fs.open = (file, ...rest) => { if (/1\.ts$/.test(file)) fs.rmSync(file, { force: true }); return open(file, ...rest); };
+        let r;
+        try { r = await Promise.race([request('GET', `/play/${id}/1.ts`), sleep(1500)]); } finally { Object.assign(fs, { stat, open }); }
+        assert.equal(r?.status, 503);
+        assert.equal((await request('GET', `/play/${id}/2.ts`)).status, 200);
+    });
+    await test('play: erro de leitura no meio derruba só aquela resposta', async () => {
+        const { id } = await startPlay();
+        const { read } = fs;
+        let reads = 0;
+        fs.read = (...args) => (++reads > 3 ? setImmediate(args[args.length - 1], new Error('disco falhou (simulado)')) : read(...args));
+        let failed;
+        try { failed = await Promise.race([request('GET', `/play/${id}/0.ts`).then(() => false, () => true), sleep(1500)]); } finally { fs.read = read; }
+        assert.equal(failed, true, 'a resposta cortada precisa parecer cortada');
+        assert.equal((await request('GET', `/play/${id}/0.ts`)).status, 200);
+    });
+
+    /** Pede url, larga no meio e confere que todo arquivo aberto (com o nome dado) foi fechado. */
+    async function dropsAndCloses(name, send) {
+        const { open, close } = fs;
+        const fds = new Set();
+        let opened = 0;
+        fs.open = (file, ...rest) => { const cb = rest.pop(); return open(file, ...rest, (err, fd) => { if (!err && name.test(String(file))) { fds.add(fd); opened++; } cb(err, fd); }); };
+        fs.close = (fd, ...rest) => { fds.delete(fd); return close(fd, ...rest); };
+        try {
+            await new Promise((resolve, reject) => {
+                const req = send((res) => res.once('data', () => { req.destroy(); resolve(); }));
+                req.on('error', () => {});
+                setTimeout(() => reject(new Error('sem resposta')), 3000).unref();
+            });
+            await until(() => opened && !fds.size, 'fechar o arquivo depois que o cliente saiu', 1500);
+        } finally { Object.assign(fs, { open, close }); }
+    }
+    await test('play: cliente que desconecta no meio não deixa o arquivo aberto', async () => {
+        const { id } = await startPlay();
+        await dropsAndCloses(/0\.ts$/, (cb) => http.get({ host: '127.0.0.1', port, path: `/play/${id}/0.ts`, agent: false }, cb));
+        await request('POST', `/play/${id}/stop`);
+    });
+
+    // ---------- envio para a TV ----------
+    fakeTv({ ip: '192.168.77.20', name: 'TV da sala' });
+    const devices = async () => (await request('GET', '/tv/devices')).json;
+    const session = async () => (await request('GET', '/tv/status')).json.session;
+    const cast = async (name) => {
+        const { id } = (await devices()).find((d) => d.name === name);
+        assert.equal((await request('POST', '/tv/play', { body: { deviceId: id, url: movie } })).status, 200);
+    };
+    await test('tv: desconectar no meio do filme fecha o arquivo; reconectar funciona', async () => {
+        let uri = null;
+        lan.set('http://192.168.77.20:9197/avt', (o) => { uri = /<CurrentURI>(.*?)</.exec(o.body)?.[1] || uri; return new Response('<ok/>'); });
+        await cast('TV da sala');
+        await until(async () => (await session())?.state === 'playing', 'a TV começar a tocar');
+        const u = new URL(uri);
+        for (let i = 0; i < 2; i++) await dropsAndCloses(/tvcache/, (cb) => http.get({ host: '127.0.0.1', port: u.port, path: u.pathname, agent: false }, cb));
+        await request('POST', '/tv/stop');
+    });
+    await test('tv: disco cheio durante a conversão vira aviso, não fecha o app', async () => {
+        const { createWriteStream } = fs;
+        fs.createWriteStream = () => new Writable({ write(c, e, cb) { cb(Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })); } });
+        try {
+            await cast('TV da sala');
+            const s = await until(async () => { const x = await session(); return x?.state === 'error' && x; }, 'o envio terminar com erro');
+            assert.match(s.error, /ENOSPC/);
+        } finally { fs.createWriteStream = createWriteStream; }
+        await request('POST', '/tv/stop');
+    });
+
+    fs.rmSync(TMP, { recursive: true, force: true });
+    log(results.join('\n'));
+    log(`\n${passed}/${results.length} testes passaram`);
+    process.exit(process.exitCode || 0);
+})().catch((e) => { console.error(e); process.exit(1); });
