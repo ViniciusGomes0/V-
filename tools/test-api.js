@@ -58,7 +58,7 @@ async function test(name, fn) {
     const otp = () => S.totp(process.env.ADMIN_TOTP_SECRET);
     // Cada código 2FA é de um passo de 30 s: adianta o relógio do teste para o próximo.
     const realNow = Date.now;
-    let clock = 0;
+    let clock = 35_000 - (realNow() % 30_000); // começa no início de um passo, para ele não virar no meio de um teste
     Date.now = () => realNow() + clock;
     const nextOtp = () => { clock += 30_000; return otp(); };
     const from = (ip) => ({ 'X-Forwarded-For': ip }); // cada teste de limite usa o seu IP
@@ -362,6 +362,35 @@ async function test(name, fn) {
         assert.equal(await count(), 10);
         await pg.query(`update attempts set at = at - interval '16 minutes' where key = $1`, [S.ipKey('login', '10.1.0.2')]);
         assert.equal((await call('POST', '/api/login', { headers: from('10.1.0.2'), body: { code: code1, deviceId: dev() } })).status, 200);
+    });
+
+    // ---------- 2FA de uso único ----------
+    const adminLogin = (code, { password = ADMIN_PASSWORD, ip = '10.2.0.1' } = {}) =>
+        call('POST', '/api/admin/login', { headers: from(ip), body: { password, otp: code } });
+    await test('2FA: o mesmo código não entra duas vezes, nem um anterior', async () => {
+        const previous = nextOtp();
+        const code = nextOtp();
+        assert.equal((await adminLogin(code)).status, 200);
+        const again = await adminLogin(code);
+        assert.equal(again.status, 401); assert.equal(again.json.error, 'invalid_credentials');
+        assert.equal((await adminLogin(previous)).status, 401); // ainda na tolerância de 30 s, mas já passou
+        assert.equal((await adminLogin(nextOtp())).status, 200);
+    });
+    await test('2FA: dois logins simultâneos com o mesmo código → só um entra', async () => {
+        const code = nextOtp();
+        const rs = await slowly(() => Promise.all([1, 2, 3, 4].map(() => adminLogin(code, { ip: '10.2.0.2' }))));
+        assert.deepEqual(statuses(rs), { 200: 1, 401: 3 });
+    });
+    await test('2FA: senha errada não consome o código; tolerância de ±30 s continua', async () => {
+        const code = nextOtp();
+        assert.equal((await adminLogin(code, { password: 'errada', ip: '10.2.0.3' })).status, 401);
+        assert.equal((await adminLogin(code, { ip: '10.2.0.3' })).status, 200);
+        clock += 60_000;
+        const at = (ms) => S.totp(process.env.ADMIN_TOTP_SECRET, Date.now() + ms);
+        assert.equal((await adminLogin(at(-60_000), { ip: '10.2.0.3' })).status, 401);
+        assert.equal((await adminLogin(at(-30_000), { ip: '10.2.0.3' })).status, 200);
+        assert.equal((await adminLogin(at(30_000), { ip: '10.2.0.3' })).status, 200);
+        clock += 60_000;
     });
 
     // ---------- limite de tentativas (por último: bloqueia o IP de teste) ----------

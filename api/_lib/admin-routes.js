@@ -15,8 +15,9 @@ async function login(req, res) {
     const body = await readJson(req);
     await S.withAttempt(key, 5, 15, async () => { // 5 erros por IP a cada 15 min
         const passOk = S.verifyPassword(String(body.password || ''), hash);
-        const otpOk = S.verifyTotp(totpSecret, body.otp);
-        if (!passOk || !otpOk) throw new HttpError(401, 'invalid_credentials', 'Senha ou código de 6 dígitos incorretos.');
+        const step = S.verifyTotp(totpSecret, body.otp);
+        // O código só é consumido quando a senha também está certa.
+        if (!passOk || !step || !(await S.consumeTotpStep(step))) throw new HttpError(401, 'invalid_credentials', 'Senha ou código de 6 dígitos incorretos.');
     });
     send(res, 200, { ok: true }, { 'Set-Cookie': S.adminCookie(req, S.signAdmin(), S.ADMIN_TTL_MS / 1000) });
 }

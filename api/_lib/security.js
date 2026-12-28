@@ -135,15 +135,28 @@ function totp(secret, atMs = Date.now()) {
     return String(n % 1_000_000).padStart(6, '0');
 }
 
+// Devolve o passo de 30 s a que o código pertence, ou 0 se ele não vale.
 function verifyTotp(secret, code) {
-    if (!/^\d{6}$/.test(String(code || ''))) return false;
+    if (!/^\d{6}$/.test(String(code || ''))) return 0;
     const now = Date.now();
-    let ok = false;
+    let step = 0;
     for (const drift of [-30000, 0, 30000]) { // tolera 30 s de diferença de relógio
         const a = Buffer.from(totp(secret, now + drift));
-        if (crypto.timingSafeEqual(a, Buffer.from(String(code)))) ok = true;
+        if (crypto.timingSafeEqual(a, Buffer.from(String(code)))) step = Math.floor((now + drift) / 30000);
     }
-    return ok;
+    return step;
+}
+
+// Marca o passo como usado. Numa instrução só: de dois pedidos com o mesmo código, só um passa.
+async function consumeTotpStep(step) {
+    const rows = await query(
+        `insert into admin_totp (id, last_step) values (1, $1)
+         on conflict (id) do update set last_step = excluded.last_step
+         where admin_totp.last_step < excluded.last_step
+         returning last_step`,
+        [step]
+    );
+    return rows.length > 0;
 }
 
 const ADMIN_COOKIE = 'vp_admin';
@@ -181,6 +194,6 @@ module.exports = {
     sha256, generateCode, formatCode, normalizeCode, newToken,
     ipKey, withAttempt,
     SESSION_DAYS, ONLINE_SECONDS, bearer,
-    hashPassword, verifyPassword, totp, verifyTotp, base32Encode,
+    hashPassword, verifyPassword, totp, verifyTotp, consumeTotpStep, base32Encode,
     signAdmin, adminCookie, requireAdmin, ADMIN_TTL_MS
 };

@@ -34,6 +34,12 @@ create index if not exists attempts_key_idx on attempts (key, at);
 -- Identifica a tentativa reservada, para devolver a vaga quando o login dá certo.
 alter table attempts add column if not exists ref text;
 
+-- Último passo de 30 s do 2FA já usado no painel (uma linha só): cada código vale uma vez.
+create table if not exists admin_totp (
+    id        integer primary key check (id = 1),
+    last_step bigint  not null
+);
+
 -- Perfis (estilo Netflix): cada código de acesso tem até 5, cada um com o seu histórico.
 create table if not exists profiles (
     id         integer generated always as identity primary key,
