@@ -2,7 +2,7 @@
 // Perfis (estilo Netflix) e a biblioteca de cada perfil. Tudo autenticado pelo mesmo token
 // de aparelho do login por código: um código só enxerga os próprios perfis.
 const { HttpError, send, readJson, requireJson } = require('./http');
-const { query } = require('./db');
+const { query, tx } = require('./db');
 const S = require('./security');
 
 const MAX_PROFILES = 5;
@@ -95,14 +95,17 @@ async function create(req, res) {
     const userId = await sessionUserId(req);
     const body = await readJson(req);
     const name = cleanName(body.name);
-    // A contagem vai na mesma instrução do insert: dois cliques seguidos não passam do limite.
-    const rows = await query(
-        `insert into profiles (user_id, name, avatar, icon)
-         select $1, $2, $3, $5
-         where (select count(*) from profiles where user_id = $1) < $4
-         returning id, name, avatar, icon, created_at`,
-        [userId, name, cleanAvatar(body.avatar), MAX_PROFILES, cleanIcon(body.icon)]
-    );
+    // Trava o usuário antes de contar: dois pedidos simultâneos não passam do limite.
+    const rows = await tx(async (q) => {
+        await q('select id from users where id = $1 for no key update', [userId]);
+        return q(
+            `insert into profiles (user_id, name, avatar, icon)
+             select $1, $2, $3, $5
+             where (select count(*) from profiles where user_id = $1) < $4
+             returning id, name, avatar, icon, created_at`,
+            [userId, name, cleanAvatar(body.avatar), MAX_PROFILES, cleanIcon(body.icon)]
+        );
+    });
     if (!rows.length) throw new HttpError(403, 'profile_limit', `Limite de ${MAX_PROFILES} perfis.`);
     send(res, 201, { profile: publicProfile(rows[0]) });
 }

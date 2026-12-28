@@ -27,11 +27,12 @@ async function test(name, fn) {
     // demora como num banco pela rede, e os pedidos simultâneos se misturam de verdade.
     let latency = 0;
     const wait = () => (latency ? new Promise((r) => setTimeout(r, latency)) : null);
-    db.setDb({
+    const memoryDb = {
         exec: (sql) => pg.exec(sql),
         query: async (text, params) => { await wait(); return pg.query(text, params); },
         transaction: async (fn) => { await wait(); return pg.transaction(fn); }
-    });
+    };
+    db.setDb(memoryDb);
     const slowly = async (fn) => { latency = 20; try { return await fn(); } finally { latency = 0; } };
     const api = require('../api/index');
 
@@ -591,6 +592,63 @@ async function test(name, fn) {
         assert.equal(lib.x1.timeOffset, 5); assert.equal(lib.x2.timeOffset, 6); assert.equal(lib.novo1.timeOffset, 7);
         assert.ok(lib.novo2 && !lib.novo3 && !lib.novo4);
         await call('POST', '/api/profiles/delete', { token: pt2, body: { id: p.id } });
+    });
+
+    // ---------- trava por usuário ----------
+    // O PGlite tem uma conexão só, então a disputa entre dois pedidos de verdade NÃO é testada aqui.
+    // O que se confere, imitando o pool do `pg`: tudo na mesma conexão, dentro de uma transação, com o
+    // usuário travado antes da contagem, e a conexão sempre devolvida.
+    await test('aparelhos e perfis: contagem e gravação na mesma conexão, com o usuário travado', async () => {
+        const c = (await call('POST', '/api/admin/users', { cookie, body: { label: 'Trava', maxDevices: 1 } })).json;
+        const clients = [];
+        let failOn = null;
+        db.setDb({
+            exec: memoryDb.exec,
+            query: memoryDb.query,
+            connect: async () => {
+                const client = { sql: [], released: 0, broken: undefined, on() {}, removeListener() {} };
+                client.query = async (text, params) => {
+                    client.sql.push(text);
+                    if (failOn && failOn.test(text)) throw new Error('conexão caiu (simulado)');
+                    return pg.query(text, params);
+                };
+                client.release = (e) => { client.released++; client.broken = e; };
+                clients.push(client);
+                return client;
+            }
+        });
+        const inOrder = (what) => {
+            const { sql } = clients.find((x) => x.sql.some((s) => what.test(s))) || assert.fail('fora de transação: ' + what);
+            const at = [/^begin$/, /from users .*for no key update/s, what, /^commit$/].map((re) => sql.findIndex((s) => re.test(s)));
+            assert.ok(at.every((n, i) => n >= 0 && (!i || n > at[i - 1])), 'ordem: ' + at);
+        };
+        const error = console.error;
+        try {
+            const headers = from('10.9.0.1');
+            const ok = await call('POST', '/api/login', { headers, body: { code: c.code, deviceId: dev() } });
+            assert.equal(ok.status, 200);
+            inOrder(/insert into sessions/);
+            assert.equal((await call('POST', '/api/login', { headers, body: { code: c.code, deviceId: dev() } })).json.error, 'device_limit');
+            assert.equal((await call('POST', '/api/profiles/create', { token: ok.json.token, body: { name: 'Um' } })).status, 201);
+            inOrder(/insert into profiles/);
+            // Erro no meio: desfaz tudo e devolve a conexão.
+            console.error = () => {};
+            failOn = /insert into profiles/;
+            assert.equal((await call('POST', '/api/profiles/create', { token: ok.json.token, body: { name: 'Dois' } })).status, 500);
+            assert.equal(clients[clients.length - 1].sql.pop(), 'rollback');
+            failOn = null;
+            assert.equal((await call('POST', '/api/profiles', { token: ok.json.token, body: {} })).json.profiles.length, 1);
+            assert.ok(clients.every((x) => x.released === 1), 'conexão devolvida uma vez');
+        } finally { console.error = error; db.setDb(memoryDb); }
+    });
+    await test('aparelhos: limite reduzido no painel → quem tenta voltar libera a própria vaga', async () => {
+        const c = (await call('POST', '/api/admin/users', { cookie, body: { label: 'Reduzido', maxDevices: 2 } })).json;
+        const a = dev(), b = dev();
+        const login = (d) => call('POST', '/api/login', { headers: from('10.9.0.2'), body: { code: c.code, deviceId: d } });
+        await login(a); await login(b);
+        await call('POST', `/api/admin/users/${c.user.id}/update`, { cookie, body: { maxDevices: 1 } });
+        assert.equal((await login(a)).status, 403);
+        assert.equal((await login(b)).status, 200);
     });
 
     // ---------- limite de tentativas (por último: bloqueia o IP de teste) ----------
