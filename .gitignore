@@ -7,4 +7,5 @@ node_modules/
 
 # Banco local e segredos de desenvolvimento
 .local/
-.env.local
+.env*
+*.keystore

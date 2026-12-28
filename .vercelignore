@@ -1,3 +1,11 @@
 # O instalador (89 MB) vai para o GitHub Releases, não para a Vercel.
 dist/
 build/
+
+# Segredos, chaves e o que o site não usa. Um deploy pelo CLI pode enviar a pasta inteira, e a
+# proteção não deve depender do .gitignore.
+.local/
+.env*
+*.keystore
+tv-app/
+tools/
