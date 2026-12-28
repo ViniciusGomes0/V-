@@ -52,3 +52,17 @@ export const BOARD_LAYOUT = [
     { type: 'movie', catalog: 'imdbRating', title: 'row.topMovies' },
     { type: 'series', catalog: 'imdbRating', title: 'row.topSeries' }
 ];
+
+/** Gêneros do botão "Gêneros" e das fileiras das abas Séries e Filmes, nesta ordem (nomes em i18n.js: "genre.X"). */
+export const GENRES = [
+    'Action', 'Comedy', 'Thriller', 'Horror', 'Drama', 'Romance', 'Sci-Fi', 'Fantasy', 'Adventure', 'Animation', 'Crime',
+    'Mystery', 'Family', 'Documentary', 'Reality-TV', 'War', 'History', 'Biography', 'Western', 'Sport', 'Talk-Show', 'Game-Show'
+];
+
+/** Abas Séries e Filmes: destaques e, depois, uma fileira por gênero. Gênero que o Cinemeta não oferece some sozinho. */
+export const browseLayout = (type) => [
+    { type, catalog: 'top', title: type === 'movie' ? 'row.trendingMovies' : 'row.trendingSeries' },
+    { type, catalog: 'year', title: type === 'movie' ? 'row.newMovies' : 'row.newSeries' },
+    { type, catalog: 'imdbRating', title: type === 'movie' ? 'row.topMovies' : 'row.topSeries' },
+    ...GENRES.map((genre) => ({ type, catalog: 'top', extra: { genre }, title: `genre.${genre}` }))
+];

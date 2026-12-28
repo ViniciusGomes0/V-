@@ -6,7 +6,7 @@ import {
     DEFAULT_ADDON_URLS, onlyDefaults, fetchManifest, fetchResource, normalizeTransportUrl,
     supports, boardCatalogs, searchCatalogs, requiredExtraDefaults
 } from './addons.js';
-import { BOARD_LAYOUT, CINEMETA_ID, LEADING_ROWS } from './board-layout.js';
+import { BOARD_LAYOUT, CINEMETA_ID, GENRES, LEADING_ROWS, browseLayout } from './board-layout.js';
 import { t } from './i18n.js';
 import { requestTitles, searchLocalized, titlesEnabled } from './titles.js';
 import { loadInTheaters, recentMovies } from './releases.js';
@@ -45,6 +45,8 @@ const initialState = () => ({
     },
     server: { status: 'unknown' }, // unknown | checking | online | offline
     board: { rows: [] },
+    browse: { kind: null, rows: [] }, // abas Séries e Filmes
+    genre: null, // página de um gênero: { kind, genre, metas, page, status, done }
     search: { query: '', rows: [] },
     detail: null,
     addonsPage: { installing: false, error: null }
@@ -72,6 +74,76 @@ function catalogRows(pairs, extra) {
 
 const sameIds = (a, b) => a.length === b.length && a.every((m, i) => m.id === b[i]?.id);
 
+/** Recarregando: linhas já prontas continuam na tela enquanto a versão nova chega — nada pisca. */
+function keepReady(oldRows, rows) {
+    const old = new Map(oldRows.map((r) => [r.key, r]));
+    return rows.map((r) => {
+        const prev = old.get(r.key);
+        return prev?.status === 'ready' && prev.title === r.title ? { ...r, status: 'ready', metas: prev.metas } : r;
+    });
+}
+
+/** Linhas de uma lista de board-layout.js que o Cinemeta instalado consegue responder. */
+function curatedPairs(cinemeta, layout) {
+    return layout.flatMap((entry) => {
+        const catalog = cinemeta.manifest.catalogs.find((c) => c.type === entry.type && c.id === entry.catalog);
+        if (!catalog) return [];
+        const defaults = requiredExtraDefaults(catalog, entry.extra);
+        if (!defaults) return [];
+        const extra = { ...defaults, ...entry.extra };
+        const title = t(entry.title, { year: extra.genre || '' }).trim();
+        return [{ addon: cinemeta, catalog, extra, title }];
+    });
+}
+
+// Primeira linha: o que acabou de estrear e já tem fonte (calculada ao vivo, veja releases.js).
+const inTheatersPair = (cinemeta, addons) => ({
+    addon: cinemeta,
+    catalog: { type: 'movie', id: 'in-theaters' },
+    title: t('row.inTheaters'),
+    load: () => loadInTheaters(cinemeta, addons)
+});
+
+/** O tipo pertence à aba? Anime (addons brasileiros usam esse tipo) entra em Séries. */
+export const inKind = (type, kind) => type === kind || (kind === 'series' && type === 'anime');
+
+/** Gêneros que o Cinemeta oferece para 'movie', 'series' ou 'all' (os dois), na ordem de GENRES. */
+export function availableGenres(addons, kind) {
+    const cinemeta = addons.find((a) => a.manifest?.id === CINEMETA_ID);
+    const offered = new Set((cinemeta?.manifest.catalogs || [])
+        .filter((c) => c.id === 'top' && (kind === 'all' || c.type === kind))
+        .flatMap((c) => c.extra?.find((e) => e.name === 'genre')?.options || c.genres || []));
+    return GENRES.filter((g) => offered.has(g));
+}
+
+/** Linhas das abas Séries e Filmes: destaques, catálogos dos outros addons e uma por gênero. */
+function browsePairs(addons, kind) {
+    const cinemeta = addons.find((a) => a.manifest.id === CINEMETA_ID);
+    const others = boardCatalogs(addons.filter((a) => a !== cinemeta)).filter((p) => inKind(p.catalog.type, kind));
+    if (!cinemeta) return others;
+    const genres = availableGenres(addons, kind);
+    const rows = curatedPairs(cinemeta, browseLayout(kind).filter((e) => !e.extra?.genre || genres.includes(e.extra.genre)));
+    const lead = rows.filter((r) => r.catalog.id !== 'top' || !r.extra.genre);
+    return [...(kind === 'movie' ? [inTheatersPair(cinemeta, addons)] : []), ...lead, ...others, ...rows.filter((r) => !lead.includes(r))];
+}
+
+const GENRE_PAGE = 50; // o Cinemeta devolve 50 títulos por vez
+/** Próxima página de um gênero. "all" intercala filmes e séries. */
+function genreEffect(addons, { kind, genre, page, reqId }) {
+    return async (dispatch) => {
+        const cinemeta = addons.find((a) => a.manifest.id === CINEMETA_ID);
+        const types = kind === 'all' ? ['movie', 'series'] : [kind];
+        let error = null;
+        const extra = page ? { genre, skip: page * GENRE_PAGE } : { genre };
+        const lists = cinemeta ? await Promise.all(types.map((type) => fetchResource(cinemeta, 'catalog', type, 'top', extra)
+            .then((r) => (Array.isArray(r.metas) ? r.metas.map((m) => ({ ...m, type })) : []))
+            .catch((e) => { error = e.message; return []; }))) : [];
+        const metas = [];
+        for (let i = 0; i < Math.max(0, ...lists.map((l) => l.length)); i++) lists.forEach((l) => { if (l[i]) metas.push(l[i]); });
+        dispatch({ type: 'GenreLoaded', reqId, metas, error: metas.length ? null : error });
+    };
+}
+
 /**
  * Linhas do Início. Com o Cinemeta instalado, segue BOARD_LAYOUT (lançamentos, gêneros,
  * franquias); as linhas dos outros addons entram logo depois das primeiras.
@@ -81,23 +153,8 @@ function boardPairs(addons) {
     const cinemeta = addons.find((a) => a.manifest.id === CINEMETA_ID);
     const others = boardCatalogs(addons.filter((a) => a !== cinemeta));
     if (!cinemeta) return others;
-    const curated = BOARD_LAYOUT.flatMap((entry) => {
-        const catalog = cinemeta.manifest.catalogs.find((c) => c.type === entry.type && c.id === entry.catalog);
-        if (!catalog) return [];
-        const defaults = requiredExtraDefaults(catalog, entry.extra);
-        if (!defaults) return [];
-        const extra = { ...defaults, ...entry.extra };
-        const title = t(entry.title, { year: extra.genre || '' }).trim();
-        return [{ addon: cinemeta, catalog, extra, title }];
-    });
-    // Primeira linha: o que acabou de estrear e já tem fonte (calculada ao vivo, veja releases.js).
-    const inTheaters = {
-        addon: cinemeta,
-        catalog: { type: 'movie', id: 'in-theaters' },
-        title: t('row.inTheaters'),
-        load: () => loadInTheaters(cinemeta, addons)
-    };
-    return [inTheaters, ...curated.slice(0, LEADING_ROWS), ...others, ...curated.slice(LEADING_ROWS)];
+    const curated = curatedPairs(cinemeta, BOARD_LAYOUT);
+    return [inTheatersPair(cinemeta, addons), ...curated.slice(0, LEADING_ROWS), ...others, ...curated.slice(LEADING_ROWS)];
 }
 
 function fetchRowsEffect(scope, rows, reqId) {
@@ -237,14 +294,35 @@ export function update(state, msg) {
 
         case 'LoadBoard': {
             const reqId = nextReq();
-            // Ao recarregar (atualização automática, voltar do detalhe), as linhas já prontas
-            // continuam na tela enquanto a versão nova chega — nada pisca.
-            const old = new Map(state.board.rows.map((r) => [r.key, r]));
-            const rows = catalogRows(boardPairs(state.ctx.addons), {}).map((r) => {
-                const prev = old.get(r.key);
-                return prev?.status === 'ready' && prev.title === r.title ? { ...r, status: 'ready', metas: prev.metas } : r;
-            });
+            const rows = keepReady(state.board.rows, catalogRows(boardPairs(state.ctx.addons), {}));
             return { state: { ...state, board: { rows, reqId } }, effects: [fetchRowsEffect('board', rows, reqId)] };
+        }
+        case 'LoadBrowse': {
+            const reqId = nextReq();
+            const rows = keepReady(state.browse.rows, catalogRows(browsePairs(state.ctx.addons, msg.kind), {}));
+            return { state: { ...state, browse: { kind: msg.kind, rows, reqId } }, effects: [fetchRowsEffect('browse', rows, reqId)] };
+        }
+        case 'LoadGenre': {
+            const old = state.genre;
+            // Voltou do título para o mesmo gênero: continua com o que já estava carregado.
+            if (old && old.kind === msg.kind && old.genre === msg.genre && old.metas.length) return { state, effects: [] };
+            const genre = { kind: msg.kind, genre: msg.genre, metas: [], page: 0, status: 'loading', done: false, reqId: nextReq() };
+            return { state: { ...state, genre }, effects: [genreEffect(state.ctx.addons, genre)] };
+        }
+        case 'LoadMoreGenre': {
+            if (!state.genre || state.genre.status === 'loading' || state.genre.done) return { state, effects: [] };
+            const genre = { ...state.genre, status: 'loading', reqId: nextReq() };
+            return { state: { ...state, genre }, effects: [genreEffect(state.ctx.addons, genre)] };
+        }
+        case 'GenreLoaded': {
+            if (!state.genre || state.genre.reqId !== msg.reqId) return { state, effects: [] };
+            if (msg.error) return { state: { ...state, genre: { ...state.genre, status: 'error', error: msg.error } }, effects: [] };
+            const seen = new Set(state.genre.metas.map((m) => m.id));
+            const fresh = msg.metas.filter((m) => m && typeof m.id === 'string' && !seen.has(m.id) && seen.add(m.id));
+            requestTitles(fresh.map((m) => m.id));
+            // Página sem nada de novo: o catálogo acabou.
+            const genre = { ...state.genre, status: 'ready', metas: [...state.genre.metas, ...fresh], page: state.genre.page + 1, done: !fresh.length };
+            return { state: { ...state, genre }, effects: [] };
         }
         case 'LoadSearch': {
             const query = msg.query.trim();
