@@ -35,8 +35,19 @@ async function test(name, fn) {
     const slowly = async (fn) => { latency = 20; try { return await fn(); } finally { latency = 0; } };
     const api = require('../api/index');
 
-    const server = http.createServer((req, res) => {
+    const server = http.createServer(async (req, res) => {
         const u = new URL(req.url, 'http://x');
+        // Imita a Vercel: ela já leu o corpo, e req.body o interpreta só quando é acessado.
+        if (req.headers['x-test-vercel']) {
+            const chunks = [];
+            for await (const c of req) chunks.push(c);
+            const text = Buffer.concat(chunks).toString('utf8');
+            if (req.headers['x-test-vercel'] === 'sem-tamanho') delete req.headers['content-length'];
+            Object.defineProperty(req, 'body', { get() {
+                if (!text) return undefined;
+                try { return JSON.parse(text); } catch { throw Object.assign(new Error('Invalid JSON'), { statusCode: 400 }); }
+            } });
+        }
         req.url = `/api/index?r=${encodeURIComponent(u.pathname.replace(/^\/api\//, ''))}`;
         api(req, res);
     });
@@ -418,6 +429,29 @@ async function test(name, fn) {
         const key = crypto.createHmac('sha256', process.env.APP_SECRET).update('admin-cookie').digest();
         const mac = crypto.createHmac('sha256', key).update(exp).digest('base64url');
         assert.equal((await call('GET', '/api/admin/stats', { cookie: `vp_admin=${exp}.${mac}` })).status, 401);
+    });
+
+    // ---------- tamanho do corpo (a Vercel entrega req.body já lido) ----------
+    await test('corpo: o limite vale também quando a Vercel já leu o corpo, em bytes', async () => {
+        for (const mode of ['com-tamanho', 'sem-tamanho']) {
+            const send = (body) => call('POST', '/api/login', { headers: { ...from('10.4.0.1'), 'X-Test-Vercel': mode }, body });
+            assert.equal((await send({ code: code1, deviceId: dev(), lixo: 'x'.repeat(200 * 1024) })).status, 413, mode);
+            assert.equal((await send({ code: code1, deviceId: dev(), lixo: 'é'.repeat(10 * 1024) })).status, 413, mode); // 10 mil letras, 20 KB
+            assert.equal((await send({ code: code1, deviceId: 'curto', lixo: 'x'.repeat(10 * 1024) })).status, 400, mode);
+        }
+    });
+    await test('corpo: JSON inválido na Vercel → 400', async () => {
+        const r = await call('POST', '/api/login', { headers: { 'X-Test-Vercel': '1' }, raw: '{nao-e-json' });
+        assert.equal(r.status, 400); assert.equal(r.json.error, 'bad_request');
+    });
+    await test('corpo: 50 itens de quase 24 KB cabem numa sincronização', async () => {
+        const items = Array.from({ length: 50 }, (_, i) => ({ id: 'grande' + i, mtime: Date.now(), t: 'x'.repeat(24 * 1024 - 100) }));
+        for (const headers of [{}, { 'X-Test-Vercel': '1' }]) {
+            const p = (await call('POST', '/api/profiles/create', { token: pt2, body: { name: 'Grande' } })).json.profile;
+            const r = await call('POST', '/api/library/put', { token: pt2, headers, body: { profileId: p.id, items } });
+            assert.equal(r.status, 200); assert.equal(r.json.saved, 50);
+            assert.equal((await call('POST', '/api/profiles/delete', { token: pt2, body: { id: p.id } })).status, 200);
+        }
     });
 
     // ---------- limite de tentativas (por último: bloqueia o IP de teste) ----------

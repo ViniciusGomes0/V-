@@ -8,6 +8,8 @@ const S = require('./security');
 const MAX_PROFILES = 5;
 const MAX_ITEMS_PER_PUT = 50;
 const MAX_ITEM_BYTES = 24 * 1024;
+// O site manda até 50 itens por vez: o corpo precisa comportar todos no tamanho máximo.
+const MAX_PUT_BYTES = 1536 * 1024;
 const META_ID = /^[\w:.\-]{1,200}$/;
 // Um perfil não pode ter assistido algo antes de existir. Itens mais velhos que o perfil
 // vieram de outro lugar (ex.: histórico antigo do aparelho) e são recusados/apagados.
@@ -122,7 +124,7 @@ async function libraryGet(req, res) {
 async function libraryPut(req, res) {
     requireJson(req);
     const userId = await sessionUserId(req);
-    const body = await readJson(req, 512 * 1024);
+    const body = await readJson(req, MAX_PUT_BYTES);
     const { id, minMtime } = await ownProfile(userId, profileId(body.profileId));
     const items = Array.isArray(body.items) ? body.items : [];
     if (items.length > MAX_ITEMS_PER_PUT) throw new HttpError(413, 'too_large', 'Itens demais de uma vez.');

@@ -18,19 +18,29 @@ function send(res, status, data, headers = {}) {
 }
 
 async function readJson(req, limit = 16 * 1024) {
-    if (req.body !== undefined && req.body !== null && req.body !== '') {
-        if (typeof req.body === 'object' && !Buffer.isBuffer(req.body)) return req.body;
-        try { return JSON.parse(String(req.body)); } catch { throw new HttpError(400, 'bad_request', 'JSON inválido.'); }
+    const badJson = () => new HttpError(400, 'bad_request', 'JSON inválido.');
+    const tooLarge = () => new HttpError(413, 'too_large', 'Corpo grande demais.');
+    // A Vercel já leu o corpo: req.body é interpretado ao ser acessado, e dá erro se o JSON for inválido.
+    let body;
+    try { body = req.body; } catch { throw badJson(); }
+    if (body !== undefined && body !== null && body !== '') {
+        if (Number(req.headers['content-length']) > limit) throw tooLarge();
+        const parsed = typeof body === 'object' && !Buffer.isBuffer(body);
+        let raw;
+        try { raw = parsed ? JSON.stringify(body) : body; } catch { throw badJson(); } // aninhado demais
+        if (Buffer.byteLength(raw) > limit) throw tooLarge();
+        if (parsed) return body;
+        try { return JSON.parse(String(body)); } catch { throw badJson(); }
     }
     const chunks = [];
     let size = 0;
     for await (const chunk of req) {
         size += chunk.length;
-        if (size > limit) throw new HttpError(413, 'too_large', 'Corpo grande demais.');
+        if (size > limit) throw tooLarge();
         chunks.push(chunk);
     }
     if (!size) return {};
-    try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new HttpError(400, 'bad_request', 'JSON inválido.'); }
+    try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw badJson(); }
 }
 
 // Em POST exigimos JSON: um <form> de outro site não consegue enviar isso sem passar pelo CORS.
