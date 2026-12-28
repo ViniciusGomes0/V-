@@ -161,7 +161,10 @@ let lastHeartbeat = Date.now();
 let byeAt = 0;
 
 // Rotas que mudam o estado do app só aceitam chamadas da própria janela (sem Origin de outro site).
+// Um <img> ou link de outro site não manda Origin, mas o navegador conta de onde veio em Sec-Fetch-Site.
+// Sem esse cabeçalho o pedido é aceito: o ffmpeg lê /src/{id} assim. "same-site" é outra porta do PC.
 function sameOriginOnly(req) {
+    if (/^(cross-site|same-site)$/i.test(req.headers['sec-fetch-site'] || '')) return false;
     const origin = req.headers.origin;
     return !origin || origin === `http://${req.headers.host}`;
 }
@@ -220,6 +223,7 @@ function handleRequest(req, res) {
             });
         }
         if (urlPath === '/heartbeat') {
+            if (!sameOriginOnly(req)) return sendJSON(res, 403, { err: 'forbidden' }); // outro site não mantém o app aberto
             lastHeartbeat = Date.now();
             res.writeHead(204);
             return res.end();

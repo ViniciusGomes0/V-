@@ -130,6 +130,32 @@ function fakeTv({ ip, name, control = '/avt', connection = '/cm', urlBase = '', 
     await new Promise((r) => media.listen(0, '127.0.0.1', r));
     const movie = `http://127.0.0.1:${media.address().port}/filme.mp4`;
 
+    // ---------- quem pode chamar as rotas locais ----------
+    const LOCAL = [['GET', '/tv/status'], ['GET', '/tv/devices'], ['POST', '/tv/stop'], ['POST', '/src/open'], ['GET', '/src/' + 'a'.repeat(32)],
+        ['POST', '/play/start'], ['GET', '/play/' + 'a'.repeat(24) + '/stop'], ['GET', '/heartbeat'], ['POST', '/bye']];
+    await test('origem: outro site não aciona as rotas locais, nem por <img> (sem Origin)', async () => {
+        for (const [method, url] of LOCAL) {
+            for (const headers of [{ 'Sec-Fetch-Site': 'cross-site' }, { 'Sec-Fetch-Site': 'same-site' }, { Origin: 'https://evil.example' }, { Origin: 'null' }]) {
+                assert.equal((await request(method, url, { headers })).status, 403, `${method} ${url} ${JSON.stringify(headers)}`);
+            }
+        }
+    });
+    await test('origem: a janela do app e o ffmpeg (sem esses cabeçalhos) continuam entrando', async () => {
+        const own = { Origin: `http://127.0.0.1:${port}`, 'Sec-Fetch-Site': 'same-origin' };
+        for (const [method, url] of LOCAL) {
+            for (const headers of [{}, own, { 'Sec-Fetch-Site': 'same-origin' }, { 'Sec-Fetch-Site': 'none' }]) {
+                assert.notEqual((await request(method, url, { headers })).status, 403, `${method} ${url} ${JSON.stringify(headers)}`);
+            }
+        }
+        assert.equal((await request('GET', '/heartbeat')).status, 204);
+    });
+    await test('origem: o addon continua público e o site abre vindo de um link', async () => {
+        const headers = { Origin: 'https://outro.example', 'Sec-Fetch-Site': 'cross-site' };
+        const r = await request('GET', '/addon/manifest.json', { headers });
+        assert.equal(r.status, 200); assert.equal(r.headers['access-control-allow-origin'], '*'); assert.ok(r.json.id);
+        assert.equal((await request('GET', '/', { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 200);
+    });
+
     // ---------- arquivos de vídeo ----------
     const startPlay = async () => (await request('POST', '/play/start', { body: { url: movie } })).json;
     await test('play: entrega o pedaço convertido inteiro', async () => {
