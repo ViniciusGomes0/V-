@@ -37,7 +37,8 @@ export async function pullAccountAddons(store) {
         if (status === 200) server = data;
     } catch { /* sem internet: fica com a lista deste aparelho */ }
     if (!server) return false;
-    if (Array.isArray(server.urls) && server.mtime >= localMtime) {
+    // clientMtime: a conta já recebeu esta lista, de um aparelho com o relógio adiantado.
+    if (Array.isArray(server.urls) && (server.mtime >= localMtime || server.clientMtime === localMtime)) {
         localStorage.setItem(MTIME_KEY, String(server.mtime));
         if (!same(server.urls, local)) {
             store.dispatch({ type: 'SetAddonUrls', urls: server.urls });

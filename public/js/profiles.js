@@ -419,7 +419,10 @@ export async function startLibrarySync(profile, store) {
         for (const item of data.items) {
             if (!item?.id) continue;
             remote[item.id] = item;
-            if (!library[item.id] || (library[item.id].mtime || 0) < (item.mtime || 0)) library[item.id] = item;
+            const mine = library[item.id];
+            // Aparelho com o relógio adiantado: o servidor já recebeu esta cópia, então a dele vale.
+            const known = mine && data.clientMtimes && data.clientMtimes[item.id] === mine.mtime;
+            if (!mine || known || (mine.mtime || 0) < (item.mtime || 0)) library[item.id] = item;
         }
         for (const [id, item] of Object.entries(library)) {
             if (!remote[id] || (remote[id].mtime || 0) < (item.mtime || 0)) pending.set(id, item);

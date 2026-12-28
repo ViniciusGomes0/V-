@@ -493,6 +493,77 @@ async function test(name, fn) {
         assert.equal((await addons([], 1e300)).status, 400);
     });
 
+    // ---------- relógio do aparelho adiantado ----------
+    const DAY = 24 * 3600_000;
+    const nearNow = (ms) => ms > Date.now() - 60_000 && ms <= Date.now() + 10 * 60_000;
+    await test('relógio adiantado: a data é limitada e não congela o item', async () => {
+        const p = await newProfile('Futuro');
+        const tv = Date.now() + 30 * DAY;
+        assert.equal((await put(p, [{ id: 'tt1', mtime: tv, timeOffset: 10 }])).json.saved, 1);
+        const [row] = (await pg.query('select mtime, data from library_items where profile_id = $1', [p.id])).rows;
+        assert.ok(nearNow(Number(row.mtime)), 'coluna'); assert.ok(nearNow(row.data.mtime), 'dentro do data');
+        clock += 1000;
+        assert.equal((await put(p, [{ id: 'tt1', mtime: tv + 1000, timeOffset: 20 }])).json.saved, 1); // a TV continua gravando
+        clock += 1000;
+        assert.equal((await put(p, [{ id: 'tt1', mtime: Date.now(), timeOffset: 30 }])).json.saved, 1); // o PC vence logo
+        // Ao abrir, a TV reenvia a cópia velha dela (data maior que a do servidor): não pode apagar o que o PC viu.
+        clock += 1000;
+        const again = await put(p, [{ id: 'tt1', mtime: tv + 1000, timeOffset: 20 }]);
+        assert.equal(again.status, 200); assert.equal(again.json.saved, 0);
+        clock += 31 * DAY; // nem quando aquela data deixa de ser futura
+        await pg.query('update sessions set last_seen_at = now()'); // o banco em memória usa o mesmo relógio
+        assert.equal((await put(p, [{ id: 'tt1', mtime: tv + 1000, timeOffset: 20 }])).json.saved, 0);
+        clock -= 31 * DAY;
+        await pg.query('update sessions set last_seen_at = now()');
+        const r = (await call('POST', '/api/library', { token: pt2, body: { profileId: p.id } })).json;
+        assert.equal(r.items[0].timeOffset, 30);
+        assert.deepEqual(r.clientMtimes, { tt1: tv + 1000 }); // o site novo usa isto para trocar a cópia velha
+        await call('POST', '/api/profiles/delete', { token: pt2, body: { id: p.id } });
+    });
+    await test('relógio adiantado: folga de 10 minutos é respeitada', async () => {
+        const p = await newProfile('Folga');
+        const mtime = Date.now() + 5 * 60_000;
+        await put(p, [{ id: 'tt1', mtime }]);
+        assert.equal((await library(p)).tt1.mtime, mtime);
+        await call('POST', '/api/profiles/delete', { token: pt2, body: { id: p.id } });
+    });
+    await test('relógio adiantado: o que já estava gravado no futuro destrava (gravando ou lendo)', async () => {
+        const p = await newProfile('Legado');
+        const frozen = Date.now() + 90 * DAY;
+        for (const id of ['tt1', 'tt2']) await pg.query('insert into library_items (profile_id, meta_id, data, mtime) values ($1, $2, $3::jsonb, $4)', [p.id, id, JSON.stringify({ id, mtime: frozen, timeOffset: 1 }), frozen]);
+        assert.equal((await put(p, [{ id: 'tt1', mtime: frozen, timeOffset: 1 }])).json.saved, 0); // o mesmo item de sempre
+        assert.equal((await put(p, [{ id: 'tt1', mtime: Date.now(), timeOffset: 2 }])).json.saved, 1);
+        assert.equal((await put(p, [{ id: 'tt1', mtime: frozen, timeOffset: 1 }])).json.saved, 0); // cópia em outro aparelho
+        const lib = await library(p);
+        assert.equal(lib.tt1.timeOffset, 2);
+        assert.equal(lib.tt2.timeOffset, 1); assert.ok(nearNow(lib.tt2.mtime));
+        clock += 1000;
+        assert.equal((await put(p, [{ id: 'tt2', mtime: Date.now(), timeOffset: 3 }])).json.saved, 1);
+        await call('POST', '/api/profiles/delete', { token: pt2, body: { id: p.id } });
+    });
+    await test('relógio adiantado: lista de addons não congela nem volta atrás', async () => {
+        await pg.query('delete from account_addons');
+        const addons = async (name, mtime) => (await call('POST', '/api/addons/put', { token: pt2, body: { urls: [`https://${name}.example/manifest.json`], mtime } })).json;
+        const get = async () => (await call('POST', '/api/addons', { token: pt2, body: {} })).json;
+        const tv = Date.now() + 30 * DAY;
+        const first = await addons('tv', tv);
+        assert.match(first.urls[0], /tv/); assert.ok(nearNow(first.mtime));
+        clock += 1000;
+        assert.match((await addons('pc', Date.now())).urls[0], /pc/);
+        assert.match((await addons('tv', tv)).urls[0], /pc/); // a TV reenviando a lista velha ao abrir
+        assert.equal((await get()).clientMtime, tv);
+        clock += 1000;
+        assert.match((await addons('tv2', tv + 5000)).urls[0], /tv2/); // mudança nova feita na TV
+        // Já gravado no futuro antes desta correção.
+        const frozen = Date.now() + 90 * DAY;
+        const freeze = () => pg.query('update account_addons set mtime = $1, raw_mtime = null', [frozen]);
+        await freeze();
+        assert.match((await addons('pc2', Date.now())).urls[0], /pc2/);
+        await freeze();
+        const healed = await get();
+        assert.ok(nearNow(healed.mtime)); assert.equal(healed.clientMtime, frozen); assert.match(healed.urls[0], /pc2/);
+    });
+
     // ---------- limite de tentativas (por último: bloqueia o IP de teste) ----------
     await test('limite: 10 códigos errados seguidos bloqueiam o IP (429), até o código certo', async () => {
         let last;

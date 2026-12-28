@@ -67,10 +67,15 @@ create table if not exists library_items (
     primary key (profile_id, meta_id)
 );
 
+-- Data original de um aparelho com o relógio adiantado (em mtime fica a hora do servidor). Serve para
+-- reconhecer o mesmo item quando esse aparelho o reenvia, sem apagar o que veio depois.
+alter table library_items add column if not exists raw_mtime bigint;
+
 -- Addons instalados, por conta (código de acesso): configurou num aparelho, vale em todos.
 create table if not exists account_addons (
     user_id integer primary key references users(id) on delete cascade,
     urls    jsonb  not null,
     mtime   bigint not null
 );
+alter table account_addons add column if not exists raw_mtime bigint;
 `;
