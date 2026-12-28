@@ -103,7 +103,9 @@ O app de Windows fala com `https://vplus-sage.vercel.app` (constante `REMOTE_API
 ```powershell
 npm install
 node tools/dev-api.js      # site + API + painel em http://localhost:4180, com banco em memória
-node tools/test-api.js     # 31 testes de ponta a ponta (login, limites, bloqueio, validade, rate limit…)
+node tools/test-api.js     # 59 testes de ponta a ponta da API (login, limites, bloqueio, validade, rate limit…)
+node tools/test-server.js  # 21 testes do servidor local do app de Windows e do service worker
+npm test                   # os dois
 ```
 
 Em desenvolvimento o painel usa a senha `admin-de-desenvolvimento` e a chave 2FA `JBSWY3DPEHPK3PXP`
