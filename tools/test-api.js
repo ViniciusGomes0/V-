@@ -564,6 +564,16 @@ async function test(name, fn) {
         assert.ok(nearNow(healed.mtime)); assert.equal(healed.clientMtime, frozen); assert.match(healed.urls[0], /pc2/);
     });
 
+    await test('perfis: id grande demais → 400, igual a qualquer id inválido', async () => {
+        for (const id of [99999999999, 2147483648, 1e300, -1, 0, 1.5, 'x']) {
+            for (const [path, body] of [['library', { profileId: id }], ['library/put', { profileId: id, items: [] }], ['profiles/update', { id, name: 'X' }], ['profiles/delete', { id }]]) {
+                const r = await call('POST', '/api/' + path, { token: pt2, body });
+                assert.equal(r.status, 400, `${path} ${id}`); assert.equal(r.json.error, 'bad_request');
+            }
+        }
+        assert.equal((await call('POST', '/api/library', { token: pt2, body: { profileId: 2147483647 } })).status, 404);
+    });
+
     // ---------- limite de tentativas (por último: bloqueia o IP de teste) ----------
     await test('limite: 10 códigos errados seguidos bloqueiam o IP (429), até o código certo', async () => {
         let last;

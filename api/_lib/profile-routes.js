@@ -67,9 +67,10 @@ function cleanIcon(v) {
     return Number.isInteger(n) && n >= 0 && n <= MAX_ICON ? n : 0;
 }
 
+const MAX_ID = 2147483647; // maior integer do PostgreSQL
 function profileId(v) {
     const n = Number(v);
-    if (!Number.isInteger(n) || n <= 0) throw new HttpError(400, 'bad_request', 'Perfil inválido.');
+    if (!Number.isInteger(n) || n <= 0 || n > MAX_ID) throw new HttpError(400, 'bad_request', 'Perfil inválido.');
     return n;
 }
 
