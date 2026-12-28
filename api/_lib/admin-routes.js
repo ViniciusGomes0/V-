@@ -12,15 +12,12 @@ async function login(req, res) {
         throw new HttpError(503, 'not_configured', 'Painel não configurado: defina ADMIN_PASSWORD_HASH e ADMIN_TOTP_SECRET (veja tools/admin-setup.js).');
     }
     const key = S.ipKey('admin', clientIp(req));
-    await S.assertNotLimited(key, 5, 15); // 5 erros por IP a cada 15 min
-
     const body = await readJson(req);
-    const passOk = S.verifyPassword(String(body.password || ''), hash);
-    const otpOk = S.verifyTotp(totpSecret, body.otp);
-    if (!passOk || !otpOk) {
-        await S.recordFailure(key);
-        throw new HttpError(401, 'invalid_credentials', 'Senha ou código de 6 dígitos incorretos.');
-    }
+    await S.withAttempt(key, 5, 15, async () => { // 5 erros por IP a cada 15 min
+        const passOk = S.verifyPassword(String(body.password || ''), hash);
+        const otpOk = S.verifyTotp(totpSecret, body.otp);
+        if (!passOk || !otpOk) throw new HttpError(401, 'invalid_credentials', 'Senha ou código de 6 dígitos incorretos.');
+    });
     send(res, 200, { ok: true }, { 'Set-Cookie': S.adminCookie(req, S.signAdmin(), S.ADMIN_TTL_MS / 1000) });
 }
 

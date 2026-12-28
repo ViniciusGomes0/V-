@@ -1,7 +1,7 @@
 'use strict';
 const crypto = require('crypto');
 const { HttpError } = require('./http');
-const { query } = require('./db');
+const { query, tx } = require('./db');
 
 // ---------------------------------------------------------------------------
 // Códigos de acesso: 16 caracteres de um alfabeto de 32 (sem I, O, 0, 1) = 80 bits.
@@ -41,18 +41,42 @@ function ipKey(scope, ip) {
     return `${scope}:` + crypto.createHmac('sha256', secret).update(ip).digest('hex').slice(0, 32);
 }
 
-async function assertNotLimited(key, max, minutes) {
-    const [{ n }] = await query(
-        `select count(*)::int as n from attempts where key = $1 and at > now() - ($2::int * interval '1 minute')`,
-        [key, minutes]
-    );
-    if (n >= max) throw new HttpError(429, 'rate_limited', 'Muitas tentativas. Aguarde alguns minutos.');
+// Conta e grava a tentativa ANTES de conferir a senha ou o código. A trava faz os pedidos simultâneos
+// do mesmo IP passarem um de cada vez; a contagem vem numa instrução separada para enxergar o que o
+// pedido anterior gravou. Quem já está bloqueado não grava nada, então o bloqueio não se prolonga.
+async function reserveAttempt(key, max, minutes) {
+    const ref = newToken();
+    const ok = await tx(async (q) => {
+        await q('select pg_advisory_xact_lock(hashtext($1))', [key]);
+        const [{ n }] = await q(
+            `select count(*)::int as n from attempts where key = $1 and at > now() - ($2::int * interval '1 minute')`,
+            [key, minutes]
+        );
+        if (n >= max) return false;
+        await q('insert into attempts (key, ref) values ($1, $2)', [key, ref]);
+        return true;
+    });
+    if (!ok) throw new HttpError(429, 'rate_limited', 'Muitas tentativas. Aguarde alguns minutos.');
+    return ref;
 }
 
-async function recordFailure(key) {
-    await query('insert into attempts (key) values ($1)', [key]);
-    // Limpeza ocasional das tentativas antigas.
-    if (Math.random() < 0.05) await query(`delete from attempts where at < now() - interval '1 day'`);
+// Roda check() gastando uma tentativa, que só fica gasta se ele recusar a credencial (401).
+// Quem chama deve responder ao cliente só depois: na Vercel a função pode parar após a resposta.
+async function withAttempt(key, max, minutes, check) {
+    const ref = await reserveAttempt(key, max, minutes);
+    let failed = false;
+    try {
+        return await check();
+    } catch (e) {
+        failed = e instanceof HttpError && e.status === 401;
+        throw e;
+    } finally {
+        try {
+            if (!failed) await query('delete from attempts where key = $1 and ref = $2', [key, ref]);
+            // Limpeza ocasional das tentativas antigas.
+            else if (Math.random() < 0.05) await query(`delete from attempts where at < now() - interval '1 day'`);
+        } catch (e) { console.error('attempts:', e.message); } // não troca o resultado do login
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -155,7 +179,7 @@ function requireAdmin(req) {
 
 module.exports = {
     sha256, generateCode, formatCode, normalizeCode, newToken,
-    ipKey, assertNotLimited, recordFailure,
+    ipKey, withAttempt,
     SESSION_DAYS, ONLINE_SECONDS, bearer,
     hashPassword, verifyPassword, totp, verifyTotp, base32Encode,
     signAdmin, adminCookie, requireAdmin, ADMIN_TTL_MS

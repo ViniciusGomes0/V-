@@ -21,9 +21,12 @@ async function login(req, res) {
     requireJson(req);
     const body = await readJson(req);
     const ip = clientIp(req);
-    const key = S.ipKey('login', ip);
-    await S.assertNotLimited(key, 10, 15); // 10 erros por IP a cada 15 min
+    // 10 erros por IP a cada 15 min
+    const session = await S.withAttempt(S.ipKey('login', ip), 10, 15, () => openSession(body));
+    send(res, 200, session);
+}
 
+async function openSession(body) {
     const raw = S.normalizeCode(body.code);
     const deviceId = String(body.deviceId || '');
     if (!DEVICE_ID.test(deviceId)) throw new HttpError(400, 'bad_request', 'Aparelho inválido.');
@@ -31,10 +34,7 @@ async function login(req, res) {
     const [user] = raw
         ? await query('select id, label, max_devices, blocked, expires_at from users where code_hash = $1', [S.sha256(raw)])
         : [];
-    if (!user) {
-        await S.recordFailure(key);
-        throw new HttpError(401, 'invalid_code', 'Código inválido.');
-    }
+    if (!user) throw new HttpError(401, 'invalid_code', 'Código inválido.');
     if (user.blocked) throw new HttpError(403, 'blocked', 'Este acesso está bloqueado.');
     if (user.expires_at && new Date(user.expires_at) <= new Date()) throw new HttpError(403, 'expired', 'Este acesso expirou.');
 
@@ -56,7 +56,7 @@ async function login(req, res) {
     }
     await query('update users set last_login_at = now() where id = $1', [user.id]);
 
-    send(res, 200, { token, user: { label: user.label, expiresAt: user.expires_at } });
+    return { token, user: { label: user.label, expiresAt: user.expires_at } };
 }
 
 // Sinal de vida (a cada ~1 min) e também a verificação "minha sessão ainda vale?".

@@ -43,4 +43,30 @@ async function query(text, params = []) {
     return res.rows;
 }
 
-module.exports = { query, setDb };
+// Roda fn(q) numa transação, com todas as consultas na MESMA conexão (query() pode usar uma
+// conexão do pool diferente a cada chamada, e aí nem a trava nem a transação valeriam).
+async function tx(fn) {
+    const db = backend();
+    await ensure(db);
+    const runner = (conn) => async (text, params = []) => (await conn.query(text, params)).rows;
+    if (db.transaction) return db.transaction((conn) => fn(runner(conn))); // PGlite
+
+    const client = await db.connect();
+    let broken; // conexão com defeito: o pool descarta em vez de reaproveitar
+    const onError = (e) => { broken = e; };
+    client.on('error', onError);
+    try {
+        await client.query('begin');
+        const out = await fn(runner(client));
+        await client.query('commit');
+        return out;
+    } catch (e) {
+        try { await client.query('rollback'); } catch (err) { broken = err; }
+        throw e;
+    } finally {
+        client.removeListener('error', onError);
+        client.release(broken);
+    }
+}
+
+module.exports = { query, tx, setDb };

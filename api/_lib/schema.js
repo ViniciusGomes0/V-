@@ -31,6 +31,8 @@ create table if not exists attempts (
     at  timestamptz not null default now()
 );
 create index if not exists attempts_key_idx on attempts (key, at);
+-- Identifica a tentativa reservada, para devolver a vaga quando o login dá certo.
+alter table attempts add column if not exists ref text;
 
 -- Perfis (estilo Netflix): cada código de acesso tem até 5, cada um com o seu histórico.
 create table if not exists profiles (

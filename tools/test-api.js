@@ -23,7 +23,16 @@ async function test(name, fn) {
     const db = require('../api/_lib/db');
     const { PGlite } = require('@electric-sql/pglite');
     const pg = new PGlite();
-    db.setDb(pg);
+    // O banco em memória responde na hora e atende um pedido por vez. Com latency > 0 cada consulta
+    // demora como num banco pela rede, e os pedidos simultâneos se misturam de verdade.
+    let latency = 0;
+    const wait = () => (latency ? new Promise((r) => setTimeout(r, latency)) : null);
+    db.setDb({
+        exec: (sql) => pg.exec(sql),
+        query: async (text, params) => { await wait(); return pg.query(text, params); },
+        transaction: async (fn) => { await wait(); return pg.transaction(fn); }
+    });
+    const slowly = async (fn) => { latency = 20; try { return await fn(); } finally { latency = 0; } };
     const api = require('../api/index');
 
     const server = http.createServer((req, res) => {
@@ -47,6 +56,13 @@ async function test(name, fn) {
     }
     const dev = () => crypto.randomBytes(18).toString('base64url');
     const otp = () => S.totp(process.env.ADMIN_TOTP_SECRET);
+    // Cada código 2FA é de um passo de 30 s: adianta o relógio do teste para o próximo.
+    const realNow = Date.now;
+    let clock = 0;
+    Date.now = () => realNow() + clock;
+    const nextOtp = () => { clock += 30_000; return otp(); };
+    const from = (ip) => ({ 'X-Forwarded-For': ip }); // cada teste de limite usa o seu IP
+    const statuses = (rs) => rs.reduce((n, r) => ({ ...n, [r.status]: (n[r.status] || 0) + 1 }), {});
 
     // ---------- admin ----------
     let cookie;
@@ -310,6 +326,42 @@ async function test(name, fn) {
         const c = await call('POST', '/api/admin/users', { cookie, body: { label: "Robert'); drop table users;--" } });
         assert.equal(c.status, 201);
         assert.equal((await call('GET', '/api/admin/users', { cookie })).status, 200);
+    });
+
+    // ---------- limite de tentativas com pedidos simultâneos ----------
+    await test('limite: 40 logins errados ao mesmo tempo no painel → só 5 são avaliados', async () => {
+        const rs = await slowly(() => Promise.all(Array.from({ length: 40 }, (_, i) => call('POST', '/api/admin/login', { headers: from('10.1.0.1'), body: { password: 'errada' + i, otp: '123456' } }))));
+        assert.deepEqual(statuses(rs), { 401: 5, 429: 35 });
+    });
+    await test('limite: 40 códigos errados ao mesmo tempo → só 10 são avaliados', async () => {
+        const rs = await slowly(() => Promise.all(Array.from({ length: 40 }, () => call('POST', '/api/login', { headers: from('10.1.0.2'), body: { code: 'VP-ZZZZ-ZZZZ-ZZZZ-ZZZZ', deviceId: dev() } }))));
+        assert.deepEqual(statuses(rs), { 401: 10, 429: 30 });
+    });
+    await test('limite: login certo (ou recusado por outro motivo) não gasta tentativa', async () => {
+        const c = (await call('POST', '/api/admin/users', { cookie, body: { label: 'Limite', maxDevices: 1 } })).json;
+        const headers = from('10.1.0.3');
+        const deviceId = dev();
+        const login = (code, d) => call('POST', '/api/login', { headers, body: { code, deviceId: d } });
+        for (let i = 0; i < 9; i++) assert.equal((await login('VP-ZZZZ-ZZZZ-ZZZZ-ZZZZ', dev())).status, 401);
+        for (let i = 0; i < 3; i++) assert.equal((await login(c.code, deviceId)).status, 200);
+        assert.equal((await login(c.code, dev())).json.error, 'device_limit');
+        assert.equal((await login(c.code, 'curto')).status, 400);
+        assert.equal((await login('VP-ZZZZ-ZZZZ-ZZZZ-ZZZZ', dev())).status, 401); // a 10ª
+        assert.equal((await login(c.code, deviceId)).status, 429);
+
+        const admin = (password, code) => call('POST', '/api/admin/login', { headers: from('10.1.0.4'), body: { password, otp: code } });
+        for (let i = 0; i < 4; i++) assert.equal((await admin('errada', '123456')).status, 401);
+        assert.equal((await admin(ADMIN_PASSWORD, nextOtp())).status, 200);
+        assert.equal((await admin('errada', '123456')).status, 401); // a 5ª
+        assert.equal((await admin(ADMIN_PASSWORD, nextOtp())).status, 429);
+    });
+    await test('limite: insistir enquanto está bloqueado não prolonga o bloqueio', async () => {
+        const count = async () => (await pg.query('select count(*)::int n from attempts where key = $1', [S.ipKey('login', '10.1.0.2')])).rows[0].n;
+        assert.equal(await count(), 10);
+        for (let i = 0; i < 5; i++) assert.equal((await call('POST', '/api/login', { headers: from('10.1.0.2'), body: { code: code1, deviceId: dev() } })).status, 429);
+        assert.equal(await count(), 10);
+        await pg.query(`update attempts set at = at - interval '16 minutes' where key = $1`, [S.ipKey('login', '10.1.0.2')]);
+        assert.equal((await call('POST', '/api/login', { headers: from('10.1.0.2'), body: { code: code1, deviceId: dev() } })).status, 200);
     });
 
     // ---------- limite de tentativas (por último: bloqueia o IP de teste) ----------
